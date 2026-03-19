@@ -1,0 +1,2898 @@
+"use client";
+
+import React, { useEffect, useMemo, useState } from "react";
+import { DEMO_TENANTS, getTenantBySlug, type TenantConfig, type Widget } from "@/data/demoTenants";
+import { loadTenantConfig, saveTenantConfig, clearTenantConfig } from "@/lib/tenantConfig";
+
+type TenantApiResp = { tenant: any } | { ok: true; tenant: any } | { error: string };
+
+type BrandState = {
+    logoUrl: string | null;
+    bgUrl: string | null;
+    // Mantido por compatibilidade com o que você já tinha no DB (brand.primaryColor)
+    primaryColor: string | null;
+    logoX: number | null;
+    logoY: number | null;
+    logoSize: number | null;
+};
+
+type ServiceItem = {
+    id: string;
+    name: string;
+    price: number;
+    description: string;
+    // ✅ usado no widget Salão (duração do serviço)
+    durationMin?: number | null;
+};
+
+type StaffAvailability = {
+    // ✅ agora salvamos também o intervalo por profissional (opcional)
+    intervalMin?: number | null;
+    weekly?: Record<string, { start: string; end: string }[]>;
+};
+
+type StaffItem = {
+    id: string;
+    name: string;
+    photoUrl: string;
+    active: boolean;
+    availability?: StaffAvailability;
+};
+
+type ThemeColors = {
+    primary: string;
+    text: string;
+    title: string;
+    secondary: string; // fora da imagem de fundo (cards/base)
+    choicePay: string; // botão pagamento + seleções
+    calendar: {
+        number: string; // cor dos números/dias
+        selected: string; // cor da seleção
+    };
+};
+
+type CustomerFields = {
+    cpfRequired: boolean;
+    emailRequired: boolean;
+};
+
+type SliderConfig = {
+    images: string[];
+    intervalMs: number;
+    fadeMs: number;
+};
+
+type TermsConfig = {
+    title: string;
+    text: string;
+};
+
+type SocialsConfig = {
+    instagram: string;
+    tiktok: string;
+};
+
+type LocationConfig = {
+    address: string;
+    mapsUrl: string;
+};
+
+type NotificationsConfig = {
+    ownerEmail: string;
+    ownerWhatsapp: string;
+    confirmationMessage: string;
+};
+
+/* =======================
+✅ NOVOS WIDGET CONFIGS
+======================= */
+
+type TextWidgetConfig = {
+    mode: "title" | "text";
+    content: string; // multiline
+    align?: "left" | "center";
+};
+
+type CalendarConfig = {
+    // ✅ intervalo do calendário padrão (widget calendário normal)
+    intervalMin: number; // 15/30/45/60/...
+};
+
+type SalonWidgetConfig = {
+    enabled: boolean;
+    // até 2 serviços no mesmo agendamento
+    maxServicesPerBooking: 1 | 2;
+    // gap entre agendamentos para o mesmo profissional
+    gapBetweenBookingsMin: number; // ex: 15
+    // intervalo padrão para a timeline
+    intervalMin: number; // 15/30/45...
+    // se true, o UI é timeline sequencial
+    useTimeline: boolean;
+};
+
+type AmenityKey =
+    | "wifi"
+    | "tv"
+    | "pets"
+    | "parking"
+    | "kitchen"
+    | "sound"
+    | "pool"
+    | "ac"
+    | "sauna"
+    | "bbq"
+    | "hot_tub"
+    | "games"
+    | "security"
+    | "kids"
+    | "bar"
+    | "accessible";
+
+type AmenityItem = { key: AmenityKey; label: string };
+
+const AMENITIES: AmenityItem[] = [
+    { key: "wifi", label: "Wi-Fi" },
+    { key: "tv", label: "TV" },
+    { key: "pets", label: "Permite animais" },
+    { key: "parking", label: "Estacionamento grátis" },
+    { key: "kitchen", label: "Cozinha" },
+    { key: "sound", label: "Som" },
+    { key: "pool", label: "Piscina" },
+    { key: "ac", label: "Ar-condicionado" },
+    { key: "sauna", label: "Sauna" },
+    { key: "bbq", label: "Churrasqueira" },
+    { key: "hot_tub", label: "Hidromassagem" },
+    { key: "games", label: "Jogos" },
+    { key: "security", label: "Segurança" },
+    { key: "kids", label: "Espaço kids" },
+    { key: "bar", label: "Bar" },
+    { key: "accessible", label: "Acessível" },
+];
+
+type DiscountRule = {
+    nights: number; // ex: 2 noites
+    percentOff: number; // ex: 10 (%)
+};
+
+type StayPricingConfig = {
+    basePricePerNight: number;
+    // até 2 regras
+    discounts: DiscountRule[];
+    // check-in / check-out (texto)
+    checkInFrom: string; // "14:00"
+    checkOutUntil: string; // "12:00"
+};
+
+type GalleryConfig = {
+    images: string[];
+};
+
+type FestiveSpaceConfig = {
+    title: string;
+    gallery: GalleryConfig;
+    pricing: StayPricingConfig;
+    amenities: AmenityKey[];
+    description: string; // multiline
+};
+
+type AccommodationUnit = {
+    id: string;
+    name: string;
+    gallery: GalleryConfig;
+    pricing: StayPricingConfig;
+    amenities: AmenityKey[];
+    description: string; // multiline
+    active: boolean;
+};
+
+type AccommodationsConfig = {
+    title: string;
+    units: AccommodationUnit[];
+};
+
+/* =======================
+Helpers
+======================= */
+
+function safeStr(v: any) {
+    const s = String(v ?? "").trim();
+    return s ? s : "";
+}
+
+function toNumOrNull(v: any): number | null {
+    if (v === null || v === undefined) return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+}
+
+function slugifyId(input: string) {
+    const s = String(input ?? "")
+        .trim()
+        .toLowerCase()
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/(^-|-$)+/g, "");
+    return s || `id_${Date.now()}`;
+}
+
+function uniqueId(prefix: string) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(16).slice(2)}`;
+}
+
+function clampColor(v: string, fallback: string) {
+    const s = String(v ?? "").trim();
+    if (!s) return fallback;
+    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s)) return s;
+    return fallback;
+}
+
+// ✅ client-side: segmento -> enum do banco
+function normalizeBusinessTypeClient(input: any): "BARBEARIA" | "SALAO" | "ODONTO" | "ESPACO_FESTAS" {
+    const raw = String(input ?? "").trim();
+    if (!raw) return "BARBEARIA";
+
+    const upper = raw.toUpperCase().replace(/\s+/g, "_").replace(/-/g, "_");
+
+    if (upper === "BARBEARIA") return "BARBEARIA";
+    if (upper === "SALAO" || upper === "SALÃO") return "SALAO";
+    if (upper === "ODONTO" || upper === "ODONTOLOGIA") return "ODONTO";
+    if (upper === "ESPACO_FESTAS" || upper === "ESPAÇO_FESTAS" || upper === "ESPACO_DE_FESTAS") return "ESPACO_FESTAS";
+
+    return "BARBEARIA";
+}
+
+/* =======================
+Widgets suportados no editor
+======================= */
+
+// 👇 adicionamos widgets novos sem travar TS caso seu Widget ainda não tenha
+type EditorWidget =
+    | Widget
+    | "espaco_festivo"
+    | "acomodacoes"
+    | "salao_beleza"
+    | "texto";
+
+// ======== Labels/descrições ========
+function human(w: EditorWidget) {
+    const map: Record<string, string> = {
+        profissional_com_foto: "Profissionais (com foto)",
+        servico_com_valor: "Serviços",
+        calendario: "Calendário",
+        dados_pessoais: "Dados pessoais",
+        slider_imagens: "Slide de imagens",
+        termo: "Termos e condições",
+        redes_sociais: "Redes sociais",
+        pagamento: "Pagamento (Mercado Pago)",
+        localizacao: "Localização",
+
+        // ✅ novos
+        texto: "Texto (título ou parágrafo)",
+        salao_beleza: "Salão de beleza (multi-serviço + timeline)",
+        espaco_festivo: "Espaço festivo (Airbnb vibes)",
+        acomodacoes: "Acomodações (Pousadas/Chalés)",
+    };
+    return map[String(w)] ?? String(w);
+}
+
+function desc(w: EditorWidget) {
+    const map: Record<string, string> = {
+        profissional_com_foto: "Editar profissionais, fotos e horários disponíveis (por profissional).",
+        servico_com_valor: "Editar serviços, preço, descrição e duração (para o widget Salão).",
+        calendario: "Intervalo do calendário + cores do calendário.",
+        dados_pessoais: "Campos do cliente e obrigatoriedade.",
+        slider_imagens: "Imagens que deslizam automaticamente na página (com fade suave).",
+        termo: "Texto comprimido e expandir ao clicar.",
+        redes_sociais: "Instagram e TikTok via URL com chamada para seguir.",
+        pagamento: "Integração Mercado Pago (mantida).",
+        localizacao: "Endereço + link do Google Maps.",
+
+        texto: "Bloco simples de texto. Você escolhe se é título ou parágrafo.",
+        salao_beleza: "Agendamento premium com timeline, 1 ou 2 serviços, duração e gap entre agendamentos.",
+        espaco_festivo: "Fotos, check-in/out, noites, descontos e amenities no estilo Airbnb.",
+        acomodacoes: "Várias acomodações com seleção premium + regras por noite.",
+    };
+    return map[String(w)] ?? "";
+}
+
+/* =======================
+UI Components
+======================= */
+
+function IconDot({ color }: { color: string }) {
+    return (
+        <span
+            style={{
+                width: 10,
+                height: 10,
+                borderRadius: 999,
+                background: color,
+                display: "inline-block",
+                boxShadow: `0 0 0 3px rgba(255,255,255,0.06)`,
+            }}
+        />
+    );
+}
+
+function Divider() {
+    return <div style={{ height: 1, background: "rgba(255,255,255,0.08)", margin: "14px 0" }} />;
+}
+
+function Input({
+    label,
+    value,
+    onChange,
+    placeholder,
+}: {
+    label: string;
+    value: string;
+    placeholder?: string;
+    onChange: (v: string) => void;
+}) {
+    return (
+        <label style={{ display: "grid", gap: 6, minWidth: 0 }}>
+            <span style={{ fontSize: 12, opacity: 0.78 }}>{label}</span>
+            <input value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} style={inputStyle} />
+        </label>
+    );
+}
+
+function TextArea({
+    label,
+    value,
+    onChange,
+    rows = 4,
+    placeholder,
+}: {
+    label: string;
+    value: string;
+    rows?: number;
+    placeholder?: string;
+    onChange: (v: string) => void;
+}) {
+    return (
+        <label style={{ display: "grid", gap: 6, minWidth: 0 }}>
+            <span style={{ fontSize: 12, opacity: 0.78 }}>{label}</span>
+            <textarea value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} rows={rows} style={textAreaStyle} />
+        </label>
+    );
+}
+
+function ColorPicker({
+    label,
+    value,
+    onChange,
+}: {
+    label: string;
+    value: string;
+    onChange: (v: string) => void;
+}) {
+    return (
+        <label style={{ display: "grid", gap: 8, minWidth: 0 }}>
+            <span style={{ fontSize: 12, opacity: 0.78 }}>{label}</span>
+
+            <div style={{ display: "grid", gridTemplateColumns: "44px 1fr", gap: 10, alignItems: "center", minWidth: 0 }}>
+                <input
+                    type="color"
+                    value={value}
+                    onChange={(e) => onChange(e.target.value)}
+                    style={{
+                        width: 44,
+                        height: 34,
+                        borderRadius: 12,
+                        border: "1px solid rgba(255,255,255,0.14)",
+                        background: "rgba(0,0,0,0.20)",
+                        cursor: "pointer",
+                    }}
+                />
+                <div title={value} style={{ ...chipStyle, justifyContent: "space-between" }}>
+                    <span style={{ fontSize: 12, opacity: 0.92 }}>{value}</span>
+                    <IconDot color={value} />
+                </div>
+            </div>
+        </label>
+    );
+}
+
+function MiniButton({
+    children,
+    onClick,
+    variant = "ghost",
+    disabled,
+}: {
+    children: React.ReactNode;
+    onClick: () => void;
+    variant?: "ghost" | "primary" | "danger";
+    disabled?: boolean;
+}) {
+    const base: React.CSSProperties = {
+        padding: "10px 12px",
+        borderRadius: 14,
+        fontWeight: 900,
+        cursor: disabled ? "not-allowed" : "pointer",
+        border: "1px solid rgba(255,255,255,0.14)",
+        background: "rgba(0,0,0,0.22)",
+        color: "white",
+        opacity: disabled ? 0.6 : 0.98,
+        transition: "transform .08s ease",
+    };
+
+    const variantStyle: Record<string, React.CSSProperties> = {
+        ghost: base,
+        primary: {
+            ...base,
+            background: "rgba(34,197,94,0.22)",
+            border: "1px solid rgba(34,197,94,0.35)",
+        },
+        danger: {
+            ...base,
+            background: "rgba(248,113,113,0.16)",
+            border: "1px solid rgba(248,113,113,0.30)",
+        },
+    };
+
+    return (
+        <button
+            onClick={onClick}
+            disabled={disabled}
+            style={variantStyle[variant]}
+            onMouseDown={(e) => {
+                if (disabled) return;
+                (e.currentTarget as HTMLButtonElement).style.transform = "translateY(1px)";
+            }}
+            onMouseUp={(e) => {
+                (e.currentTarget as HTMLButtonElement).style.transform = "translateY(0px)";
+            }}
+        >
+            {children}
+        </button>
+    );
+}
+
+function Pill({
+    active,
+    label,
+    onClick,
+    accent,
+}: {
+    active: boolean;
+    label: string;
+    onClick: () => void;
+    accent: string;
+}) {
+    return (
+        <button
+            onClick={onClick}
+            style={{
+                padding: "8px 12px",
+                borderRadius: 999,
+                border: "1px solid rgba(255,255,255,0.14)",
+                background: active ? `linear-gradient(180deg, ${accent} 0%, rgba(34,197,94,0.42) 100%)` : "rgba(0,0,0,0.20)",
+                color: active ? "#05210f" : "white",
+                fontWeight: 950,
+                cursor: "pointer",
+                minWidth: 44,
+            }}
+        >
+            {label}
+        </button>
+    );
+}
+
+/* =======================
+Small editors
+======================= */
+
+function NumberSelect({
+    label,
+    value,
+    options,
+    onChange,
+    hint,
+}: {
+    label: string;
+    value: number;
+    options: number[];
+    onChange: (n: number) => void;
+    hint?: string;
+}) {
+    return (
+        <label style={{ display: "grid", gap: 6, minWidth: 0 }}>
+            <span style={{ fontSize: 12, opacity: 0.78 }}>{label}</span>
+            <select
+                value={String(value)}
+                onChange={(e) => onChange(Number(e.target.value))}
+                style={{
+                    ...inputStyle,
+                    appearance: "none",
+                    cursor: "pointer",
+                }}
+            >
+                {options.map((o) => (
+                    <option key={o} value={String(o)}>
+                        {o}
+                    </option>
+                ))}
+            </select>
+            {hint ? <div style={{ fontSize: 12, opacity: 0.68 }}>{hint}</div> : null}
+        </label>
+    );
+}
+
+function ImagesEditor({
+    label,
+    images,
+    onChange,
+}: {
+    label: string;
+    images: string[];
+    onChange: (imgs: string[]) => void;
+}) {
+    return (
+        <div style={{ display: "grid", gap: 8 }}>
+            <div style={{ fontWeight: 950, fontSize: 13 }}>{label}</div>
+
+            {images.length ? (
+                <div style={{ display: "grid", gap: 8 }}>
+                    {images.map((url, idx) => (
+                        <div key={`${url}_${idx}`} style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 8 }}>
+                            <input
+                                value={url}
+                                onChange={(e) => {
+                                    const next = [...images];
+                                    next[idx] = e.target.value;
+                                    onChange(next);
+                                }}
+                                style={inputStyle}
+                                placeholder="https://..."
+                            />
+                            <button
+                                style={tinyDanger}
+                                onClick={() => {
+                                    const next = images.filter((_, i) => i !== idx);
+                                    onChange(next);
+                                }}
+                            >
+                                Remover
+                            </button>
+                        </div>
+                    ))}
+                </div>
+            ) : (
+                <div style={{ fontSize: 12, opacity: 0.72 }}>Nenhuma imagem adicionada.</div>
+            )}
+
+            <button
+                style={tinyBtn}
+                onClick={() => {
+                    onChange([...(images ?? []), ""]);
+                }}
+            >
+                + Adicionar imagem
+            </button>
+
+            <div style={{ fontSize: 12, opacity: 0.68 }}>
+                Dica: depois, no widget (público) vai ter setinhas + mini prévias embaixo.
+            </div>
+        </div>
+    );
+}
+
+function DiscountsEditor({
+    discounts,
+    onChange,
+}: {
+    discounts: DiscountRule[];
+    onChange: (d: DiscountRule[]) => void;
+}) {
+    const safe = Array.isArray(discounts) ? discounts : [];
+    function setAt(i: number, patch: Partial<DiscountRule>) {
+        const next = safe.map((x, idx) => (idx === i ? { ...x, ...patch } : x));
+        onChange(next);
+    }
+
+    function add() {
+        if (safe.length >= 2) return;
+        onChange([...safe, { nights: 2, percentOff: 10 }]);
+    }
+
+    function remove(i: number) {
+        onChange(safe.filter((_, idx) => idx !== i));
+    }
+
+    return (
+        <div style={{ display: "grid", gap: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center" }}>
+                <div style={{ fontWeight: 950, fontSize: 13 }}>Descontos por noites (até 2)</div>
+                <button style={tinyBtn} onClick={add} disabled={safe.length >= 2}>
+                    + Adicionar
+                </button>
+            </div>
+
+            {safe.length === 0 ? <div style={{ fontSize: 12, opacity: 0.72 }}>Nenhum desconto configurado.</div> : null}
+
+            <div style={{ display: "grid", gap: 10 }}>
+                {safe.map((d, i) => (
+                    <div key={`${d.nights}_${i}`} style={drawerCard}>
+                        <button onClick={() => remove(i)} style={tinyDanger} title="Remover regra">
+                            Remover
+                        </button>
+
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                            <Input
+                                label="Qtd noites"
+                                value={String(d.nights)}
+                                onChange={(v) => setAt(i, { nights: Math.max(1, Number(v) || 1) })}
+                                placeholder="2"
+                            />
+                            <Input
+                                label="% desconto"
+                                value={String(d.percentOff)}
+                                onChange={(v) => setAt(i, { percentOff: Math.min(95, Math.max(0, Number(v) || 0)) })}
+                                placeholder="10"
+                            />
+                        </div>
+
+                        <div style={{ fontSize: 12, opacity: 0.72, marginTop: 8 }}>
+                            Ex: 2 noites com 10% off (aplica no total das noites).
+                        </div>
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+}
+
+function AmenitiesPicker({
+    selected,
+    onChange,
+}: {
+    selected: AmenityKey[];
+    onChange: (keys: AmenityKey[]) => void;
+}) {
+    const sel = new Set(selected ?? []);
+    function toggle(k: AmenityKey) {
+        const next = new Set(sel);
+        if (next.has(k)) next.delete(k);
+        else next.add(k);
+        onChange(Array.from(next));
+    }
+
+    return (
+        <div style={{ display: "grid", gap: 8 }}>
+            <div style={{ fontWeight: 950, fontSize: 13 }}>O que o lugar oferece (Airbnb vibes)</div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                {AMENITIES.map((a) => {
+                    const active = sel.has(a.key);
+                    return (
+                        <button
+                            key={a.key}
+                            onClick={() => toggle(a.key)}
+                            style={{
+                                padding: "10px 12px",
+                                borderRadius: 14,
+                                border: active ? "1px solid rgba(34,197,94,0.45)" : "1px solid rgba(255,255,255,0.14)",
+                                background: active ? "rgba(34,197,94,0.14)" : "rgba(0,0,0,0.22)",
+                                color: "white",
+                                cursor: "pointer",
+                                fontWeight: 900,
+                                fontSize: 12,
+                            }}
+                            title={active ? "Remover" : "Adicionar"}
+                        >
+                            {active ? "✅ " : ""} {a.label}
+                        </button>
+                    );
+                })}
+            </div>
+
+            <div style={{ fontSize: 12, opacity: 0.68 }}>
+                No booking público vai aparecer com ícones no estilo Airbnb.
+            </div>
+        </div>
+    );
+}
+
+/* =======================
+MAIN
+======================= */
+
+export default function AdminEdicao() {
+    const slug = "cliente-teste";
+
+    const [config, setConfig] = useState<TenantConfig>(() => {
+        const d = getTenantBySlug(slug);
+        return (
+            d ?? {
+                slug,
+                nome: "Novo cliente",
+                segmento: "barbearia",
+                theme: {
+                    primary: "#22c55e",
+                    background: "#0a0f0d",
+                    logoText: "TimeFlow",
+                    topImageTitle: "Agende seu horário",
+                },
+                bookingFlow: {
+                    pages: [
+                        { title: "Escolhas", widgets: [] },
+                        { title: "Data e horário", widgets: [] },
+                        { title: "Seus dados", widgets: [] },
+                    ],
+                },
+            }
+        );
+    });
+
+    const [brand, setBrand] = useState<BrandState>({
+        logoUrl: null,
+        bgUrl: null,
+        primaryColor: null,
+        logoX: 24,
+        logoY: 18,
+        logoSize: 64,
+    });
+
+    const [themeColors, setThemeColors] = useState<ThemeColors>({
+        primary: "#22c55e",
+        text: "#E5E7EB",
+        title: "#FFFFFF",
+        secondary: "#0B1220",
+        choicePay: "#22c55e",
+        calendar: {
+            number: "#E5E7EB",
+            selected: "#22c55e",
+        },
+    });
+
+    const [services, setServices] = useState<ServiceItem[]>([
+        { id: "corte", name: "Corte", price: 35, description: "Descrição do serviço", durationMin: 30 },
+        { id: "barba", name: "Barba", price: 25, description: "Descrição do serviço", durationMin: 30 },
+        { id: "corte-barba", name: "Corte + Barba", price: 55, description: "Descrição do serviço", durationMin: 60 },
+    ]);
+
+    const [staff, setStaff] = useState<StaffItem[]>([
+        { id: "joao", name: "João", photoUrl: "", active: true, availability: { intervalMin: 30, weekly: {} } },
+        { id: "maria", name: "Maria", photoUrl: "", active: true, availability: { intervalMin: 30, weekly: {} } },
+        { id: "diego", name: "Diego", photoUrl: "", active: true, availability: { intervalMin: 30, weekly: {} } },
+        { id: "ana", name: "Ana", photoUrl: "", active: true, availability: { intervalMin: 30, weekly: {} } },
+    ]);
+
+    const [customerFields, setCustomerFields] = useState<CustomerFields>({
+        cpfRequired: false,
+        emailRequired: false,
+    });
+
+    const [slider, setSlider] = useState<SliderConfig>({
+        images: [],
+        intervalMs: 3500,
+        fadeMs: 450,
+    });
+
+    const [terms, setTerms] = useState<TermsConfig>({
+        title: "Termos e condições",
+        text: "Escreva aqui seus termos...",
+    });
+
+    const [socials, setSocials] = useState<SocialsConfig>({
+        instagram: "",
+        tiktok: "",
+    });
+
+    const [location, setLocation] = useState<LocationConfig>({
+        address: "",
+        mapsUrl: "",
+    });
+
+    const [notifications, setNotifications] = useState<NotificationsConfig>({
+        ownerEmail: "",
+        ownerWhatsapp: "",
+        confirmationMessage:
+            "Olá {cliente_nome}! Seu agendamento foi confirmado para {data} às {hora}. Serviço: {servico}. Profissional: {profissional}.",
+    });
+
+    // ✅ novos configs
+    const [calendarConfig, setCalendarConfig] = useState<CalendarConfig>({ intervalMin: 30 });
+    const [textWidget, setTextWidget] = useState<TextWidgetConfig>({
+        mode: "title",
+        content: "Bem-vindo!",
+        align: "left",
+    });
+    const [salonWidget, setSalonWidget] = useState<SalonWidgetConfig>({
+        enabled: true,
+        maxServicesPerBooking: 2,
+        gapBetweenBookingsMin: 15,
+        intervalMin: 15,
+        useTimeline: true,
+    });
+
+    const [festiveSpace, setFestiveSpace] = useState<FestiveSpaceConfig>({
+        title: "Espaço Festivo",
+        gallery: { images: [] },
+        pricing: {
+            basePricePerNight: 250,
+            discounts: [],
+            checkInFrom: "14:00",
+            checkOutUntil: "12:00",
+        },
+        amenities: [],
+        description: "Descreva seu espaço aqui.\nVocê pode usar enter para quebrar linhas.",
+    });
+
+    const [accommodations, setAccommodations] = useState<AccommodationsConfig>({
+        title: "Acomodações",
+        units: [
+            {
+                id: "chale-1",
+                name: "Chalé 1",
+                gallery: { images: [] },
+                pricing: {
+                    basePricePerNight: 220,
+                    discounts: [],
+                    checkInFrom: "14:00",
+                    checkOutUntil: "12:00",
+                },
+                amenities: [],
+                description: "Descrição da acomodação.\nCom enter, fica multiline.",
+                active: true,
+            },
+        ],
+    });
+
+    const [selectedWidget, setSelectedWidget] = useState<EditorWidget | null>(null);
+
+    const [pagina, setPagina] = useState<number>(0);
+    const [status, setStatus] = useState<string>("");
+    const [loadingDb, setLoadingDb] = useState(false);
+    const [dbErr, setDbErr] = useState("");
+
+    const page = config.bookingFlow.pages[pagina];
+
+    const effectivePrimary = useMemo(() => clampColor(themeColors.primary, "#22c55e"), [themeColors.primary]);
+
+    // ======= Preview styles =======
+    const previewBgStyle = useMemo<React.CSSProperties>(() => {
+        const bgUrl = brand.bgUrl?.trim() ? brand.bgUrl.trim() : "";
+        if (!bgUrl) return {};
+        return {
+            backgroundImage: `url(${bgUrl})`,
+            backgroundSize: "cover",
+            backgroundPosition: "center",
+        };
+    }, [brand.bgUrl]);
+
+    const previewLogoStyle = useMemo<React.CSSProperties>(() => {
+        const x = brand.logoX ?? 24;
+        const y = brand.logoY ?? 18;
+        const size = brand.logoSize ?? 64;
+
+        return {
+            position: "absolute",
+            left: x,
+            top: y,
+            width: size,
+            height: size,
+            borderRadius: 14,
+            objectFit: "cover",
+            border: "1px solid rgba(255,255,255,0.18)",
+            background: "rgba(0,0,0,0.25)",
+            boxShadow: "0 10px 40px rgba(0,0,0,0.35)",
+        };
+    }, [brand.logoX, brand.logoY, brand.logoSize]);
+
+    /* =======================
+    DB load/save
+    ======================= */
+
+    async function loadFromDb() {
+        setDbErr("");
+        setLoadingDb(true);
+
+        try {
+            const res = await fetch(`/api/admin/tenants/${encodeURIComponent(slug)}`, { cache: "no-store" });
+            const data = (await res.json()) as TenantApiResp;
+
+            if (!res.ok) {
+                const err = (data as any)?.error;
+                if (res.status === 404 && err === "TENANT_NOT_FOUND") {
+                    setDbErr("");
+                    setStatus("Tenant ainda não existe no Neon. Clique em Salvar (Neon) para criar ✅");
+                    setTimeout(() => setStatus(""), 3500);
+                    return;
+                }
+                throw new Error(err ?? `Falha ao carregar tenant (HTTP ${res.status})`);
+            }
+
+            const t = (data as any)?.tenant;
+            if (!t) throw new Error("Resposta inválida (sem tenant).");
+
+            const site = t?.siteConfigJson ?? null;
+
+            const bookingFlowFromDb =
+                site && typeof site === "object" && site.bookingFlow
+                    ? site.bookingFlow
+                    : site && typeof site === "object" && (site as any).pages
+                        ? { pages: (site as any).pages }
+                        : null;
+
+            const servicesFromDb = site && typeof site === "object" && Array.isArray(site.services) ? site.services : null;
+            const staffFromDb = site && typeof site === "object" && Array.isArray(site.staff) ? site.staff : null;
+
+            const themeColorsFromDb = site && typeof site === "object" && site.themeColors ? site.themeColors : null;
+            const customerFieldsFromDb = site && typeof site === "object" && site.customerFields ? site.customerFields : null;
+            const sliderFromDb = site && typeof site === "object" && site.slider ? site.slider : null;
+            const termsFromDb = site && typeof site === "object" && site.terms ? site.terms : null;
+            const socialsFromDb = site && typeof site === "object" && site.socials ? site.socials : null;
+            const locationFromDb = site && typeof site === "object" && site.location ? site.location : null;
+            const notificationsFromDb = site && typeof site === "object" && site.notifications ? site.notifications : null;
+
+            // ✅ novos do DB
+            const calendarFromDb = site && typeof site === "object" && site.calendar ? site.calendar : null;
+            const textFromDb = site && typeof site === "object" && site.textWidget ? site.textWidget : null;
+            const salonFromDb = site && typeof site === "object" && site.salon ? site.salon : null;
+            const festiveFromDb = site && typeof site === "object" && site.festiveSpace ? site.festiveSpace : null;
+            const accFromDb = site && typeof site === "object" && site.accommodations ? site.accommodations : null;
+
+            // prioridade: brand primary -> themeColors.primary -> themeJson.primary
+            const pc =
+                safeStr(t?.brand?.primaryColor) ||
+                safeStr(t?.brand_primary_color) ||
+                safeStr(site?.themeColors?.primary) ||
+                safeStr(t?.themeJson?.primary);
+
+            setConfig((prev) => {
+                const next: TenantConfig = {
+                    ...prev,
+                    slug: prev.slug ?? slug,
+                    nome: prev.nome ?? t?.name ?? "Cliente",
+                    bookingFlow: bookingFlowFromDb ?? prev.bookingFlow,
+                    theme: { ...(prev.theme ?? {}), primary: pc || (prev.theme?.primary ?? "#22c55e") },
+                };
+                return next;
+            });
+
+            if (servicesFromDb) {
+                setServices(
+                    servicesFromDb.map((s: any) => ({
+                        id: safeStr(s?.id) || uniqueId("svc"),
+                        name: safeStr(s?.name) || "Serviço",
+                        price: Number.isFinite(Number(s?.price)) ? Number(s?.price) : 0,
+                        description: safeStr(s?.description),
+                        durationMin: Number.isFinite(Number(s?.durationMin)) ? Number(s.durationMin) : 30,
+                    }))
+                );
+            }
+
+            if (staffFromDb) {
+                setStaff(
+                    staffFromDb.map((p: any) => ({
+                        id: safeStr(p?.id) || uniqueId("staff"),
+                        name: safeStr(p?.name) || "Profissional",
+                        photoUrl: safeStr(p?.photoUrl),
+                        active: p?.active === false ? false : true,
+                        availability: p?.availability && typeof p.availability === "object" ? p.availability : { intervalMin: 30, weekly: {} },
+                    }))
+                );
+            }
+
+            if (themeColorsFromDb) {
+                setThemeColors({
+                    primary: clampColor(themeColorsFromDb?.primary, pc || "#22c55e"),
+                    text: clampColor(themeColorsFromDb?.text, "#E5E7EB"),
+                    title: clampColor(themeColorsFromDb?.title, "#FFFFFF"),
+                    secondary: clampColor(themeColorsFromDb?.secondary, "#0B1220"),
+                    choicePay: clampColor(themeColorsFromDb?.choicePay, clampColor(themeColorsFromDb?.primary, pc || "#22c55e")),
+                    calendar: {
+                        number: clampColor(themeColorsFromDb?.calendar?.number, "#E5E7EB"),
+                        selected: clampColor(themeColorsFromDb?.calendar?.selected, clampColor(themeColorsFromDb?.primary, pc || "#22c55e")),
+                    },
+                });
+            } else {
+                setThemeColors((cur) => ({
+                    ...cur,
+                    primary: clampColor(pc || cur.primary, "#22c55e"),
+                }));
+            }
+
+            if (customerFieldsFromDb) {
+                setCustomerFields({
+                    cpfRequired: !!customerFieldsFromDb?.cpfRequired,
+                    emailRequired: !!customerFieldsFromDb?.emailRequired,
+                });
+            }
+
+            if (sliderFromDb) {
+                setSlider({
+                    images: Array.isArray(sliderFromDb?.images) ? sliderFromDb.images.map((x: any) => safeStr(x)).filter(Boolean) : [],
+                    intervalMs: Number.isFinite(Number(sliderFromDb?.intervalMs)) ? Number(sliderFromDb.intervalMs) : 3500,
+                    fadeMs: Number.isFinite(Number(sliderFromDb?.fadeMs)) ? Number(sliderFromDb.fadeMs) : 450,
+                });
+            }
+
+            if (termsFromDb) {
+                setTerms({
+                    title: safeStr(termsFromDb?.title) || "Termos e condições",
+                    text: safeStr(termsFromDb?.text) || "",
+                });
+            }
+
+            if (socialsFromDb) {
+                setSocials({
+                    instagram: safeStr(socialsFromDb?.instagram),
+                    tiktok: safeStr(socialsFromDb?.tiktok),
+                });
+            }
+
+            if (locationFromDb) {
+                setLocation({
+                    address: safeStr(locationFromDb?.address),
+                    mapsUrl: safeStr(locationFromDb?.mapsUrl),
+                });
+            }
+
+            if (notificationsFromDb) {
+                setNotifications({
+                    ownerEmail: safeStr(notificationsFromDb?.ownerEmail),
+                    ownerWhatsapp: safeStr(notificationsFromDb?.ownerWhatsapp),
+                    confirmationMessage: safeStr(notificationsFromDb?.confirmationMessage),
+                });
+            }
+
+            if (calendarFromDb) {
+                setCalendarConfig({
+                    intervalMin: Number.isFinite(Number(calendarFromDb?.intervalMin)) ? Number(calendarFromDb.intervalMin) : 30,
+                });
+            }
+
+            if (textFromDb) {
+                setTextWidget({
+                    mode: textFromDb?.mode === "text" ? "text" : "title",
+                    content: safeStr(textFromDb?.content),
+                    align: textFromDb?.align === "center" ? "center" : "left",
+                });
+            }
+
+            if (salonFromDb) {
+                setSalonWidget({
+                    enabled: salonFromDb?.enabled !== false,
+                    maxServicesPerBooking: salonFromDb?.maxServicesPerBooking === 1 ? 1 : 2,
+                    gapBetweenBookingsMin: Number.isFinite(Number(salonFromDb?.gapBetweenBookingsMin)) ? Number(salonFromDb.gapBetweenBookingsMin) : 15,
+                    intervalMin: Number.isFinite(Number(salonFromDb?.intervalMin)) ? Number(salonFromDb.intervalMin) : 15,
+                    useTimeline: salonFromDb?.useTimeline !== false,
+                });
+            }
+
+            if (festiveFromDb) {
+                setFestiveSpace({
+                    title: safeStr(festiveFromDb?.title) || "Espaço Festivo",
+                    gallery: {
+                        images: Array.isArray(festiveFromDb?.gallery?.images) ? festiveFromDb.gallery.images.map((x: any) => safeStr(x)).filter(Boolean) : [],
+                    },
+                    pricing: {
+                        basePricePerNight: Number.isFinite(Number(festiveFromDb?.pricing?.basePricePerNight)) ? Number(festiveFromDb.pricing.basePricePerNight) : 250,
+                        discounts: Array.isArray(festiveFromDb?.pricing?.discounts) ? festiveFromDb.pricing.discounts.slice(0, 2) : [],
+                        checkInFrom: safeStr(festiveFromDb?.pricing?.checkInFrom) || "14:00",
+                        checkOutUntil: safeStr(festiveFromDb?.pricing?.checkOutUntil) || "12:00",
+                    },
+                    amenities: Array.isArray(festiveFromDb?.amenities) ? festiveFromDb.amenities : [],
+                    description: String(festiveFromDb?.description ?? ""),
+                });
+            }
+
+            if (accFromDb) {
+                const unitsRaw = Array.isArray(accFromDb?.units) ? accFromDb.units : [];
+                setAccommodations({
+                    title: safeStr(accFromDb?.title) || "Acomodações",
+                    units: unitsRaw.map((u: any) => ({
+                        id: safeStr(u?.id) || uniqueId("unit"),
+                        name: safeStr(u?.name) || "Acomodação",
+                        gallery: {
+                            images: Array.isArray(u?.gallery?.images) ? u.gallery.images.map((x: any) => safeStr(x)).filter(Boolean) : [],
+                        },
+                        pricing: {
+                            basePricePerNight: Number.isFinite(Number(u?.pricing?.basePricePerNight)) ? Number(u.pricing.basePricePerNight) : 220,
+                            discounts: Array.isArray(u?.pricing?.discounts) ? u.pricing.discounts.slice(0, 2) : [],
+                            checkInFrom: safeStr(u?.pricing?.checkInFrom) || "14:00",
+                            checkOutUntil: safeStr(u?.pricing?.checkOutUntil) || "12:00",
+                        },
+                        amenities: Array.isArray(u?.amenities) ? u.amenities : [],
+                        description: String(u?.description ?? ""),
+                        active: u?.active === false ? false : true,
+                    })),
+                });
+            }
+
+            const b = t?.brand ?? {};
+            setBrand({
+                logoUrl: b.logoUrl ?? t?.brand_logo_url ?? null,
+                bgUrl: b.bgUrl ?? t?.brand_bg_url ?? null,
+                primaryColor: b.primaryColor ?? t?.brand_primary_color ?? null,
+                logoX: toNumOrNull(b.logoX ?? t?.brand_logo_x) ?? 24,
+                logoY: toNumOrNull(b.logoY ?? t?.brand_logo_y) ?? 18,
+                logoSize: toNumOrNull(b.logoSize ?? t?.brand_logo_size) ?? 64,
+            });
+
+            setStatus("Carregado do Neon ✅");
+            setTimeout(() => setStatus(""), 2000);
+        } catch (e: any) {
+            setDbErr(e?.message ?? "Erro ao carregar do Neon.");
+        } finally {
+            setLoadingDb(false);
+        }
+    }
+
+    useEffect(() => {
+        loadFromDb();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [slug]);
+
+    function updatePageWidgets(next: Widget[]) {
+        const nextConfig: TenantConfig = {
+            ...config,
+            bookingFlow: {
+                ...config.bookingFlow,
+                pages: config.bookingFlow.pages.map((p, idx) => (idx === pagina ? { ...p, widgets: next } : p)),
+            },
+        };
+        setConfig(nextConfig);
+    }
+
+    function addWidget(w: EditorWidget) {
+        const ww = w as any as Widget;
+        if ((page.widgets as any[]).includes(ww)) return;
+        updatePageWidgets([...(page.widgets as any[]), ww] as any as Widget[]);
+    }
+
+    function removeWidget(w: EditorWidget) {
+        const ww = w as any as Widget;
+        updatePageWidgets((page.widgets as any[]).filter((x) => x !== ww) as any as Widget[]);
+        if (selectedWidget === w) setSelectedWidget(null);
+    }
+
+    function moveWidget(w: EditorWidget, dir: -1 | 1) {
+        const ww = w as any as Widget;
+        const arr = [...(page.widgets as any[])];
+        const idx = arr.indexOf(ww);
+        if (idx < 0) return;
+        const next = idx + dir;
+        if (next < 0 || next >= arr.length) return;
+        const tmp = arr[idx];
+        arr[idx] = arr[next];
+        arr[next] = tmp;
+        updatePageWidgets(arr as any as Widget[]);
+    }
+
+    async function salvarNeon() {
+        setDbErr("");
+        setLoadingDb(true);
+
+        try {
+            const primary = clampColor(themeColors.primary, "#22c55e");
+
+            const nextConfigToSave: TenantConfig = {
+                ...config,
+                theme: { ...(config.theme ?? {}), primary },
+            };
+
+            const siteConfigJson = {
+                bookingFlow: nextConfigToSave.bookingFlow,
+
+                services: services.map((s) => ({
+                    id: safeStr(s.id) || slugifyId(s.name),
+                    name: safeStr(s.name) || "Serviço",
+                    price: Number.isFinite(Number(s.price)) ? Number(s.price) : 0,
+                    description: safeStr(s.description),
+                    durationMin: Number.isFinite(Number(s.durationMin)) ? Number(s.durationMin) : 30,
+                })),
+
+                staff: staff.map((p) => ({
+                    id: safeStr(p.id) || slugifyId(p.name),
+                    name: safeStr(p.name) || "Profissional",
+                    photoUrl: safeStr(p.photoUrl),
+                    active: p.active !== false,
+                    availability: p.availability ?? { intervalMin: 30, weekly: {} },
+                })),
+
+                theme: nextConfigToSave.theme ?? null,
+                segmento: nextConfigToSave.segmento ?? "barbearia",
+
+                themeColors: {
+                    primary,
+                    text: clampColor(themeColors.text, "#E5E7EB"),
+                    title: clampColor(themeColors.title, "#FFFFFF"),
+                    secondary: clampColor(themeColors.secondary, "#0B1220"),
+                    choicePay: clampColor(themeColors.choicePay, primary),
+                    calendar: {
+                        number: clampColor(themeColors.calendar?.number, "#E5E7EB"),
+                        selected: clampColor(themeColors.calendar?.selected, primary),
+                    },
+                },
+
+                customerFields: {
+                    cpfRequired: !!customerFields.cpfRequired,
+                    emailRequired: !!customerFields.emailRequired,
+                },
+
+                slider: {
+                    images: Array.isArray(slider.images) ? slider.images.map((x) => safeStr(x)).filter(Boolean) : [],
+                    intervalMs: Number.isFinite(Number(slider.intervalMs)) ? Number(slider.intervalMs) : 3500,
+                    fadeMs: Number.isFinite(Number(slider.fadeMs)) ? Number(slider.fadeMs) : 450,
+                },
+
+                terms: {
+                    title: safeStr(terms.title) || "Termos e condições",
+                    text: safeStr(terms.text),
+                },
+
+                socials: {
+                    instagram: safeStr(socials.instagram),
+                    tiktok: safeStr(socials.tiktok),
+                },
+
+                location: {
+                    address: safeStr(location.address),
+                    mapsUrl: safeStr(location.mapsUrl),
+                },
+
+                notifications: {
+                    ownerEmail: safeStr(notifications.ownerEmail),
+                    ownerWhatsapp: safeStr(notifications.ownerWhatsapp),
+                    confirmationMessage: safeStr(notifications.confirmationMessage),
+                },
+
+                // ✅ NOVOS: tudo que combinamos
+                calendar: {
+                    intervalMin: Number.isFinite(Number(calendarConfig.intervalMin)) ? Number(calendarConfig.intervalMin) : 30,
+                },
+                textWidget: {
+                    mode: textWidget.mode,
+                    content: String(textWidget.content ?? ""),
+                    align: textWidget.align ?? "left",
+                },
+                salon: {
+                    enabled: salonWidget.enabled !== false,
+                    maxServicesPerBooking: salonWidget.maxServicesPerBooking === 1 ? 1 : 2,
+                    gapBetweenBookingsMin: Number.isFinite(Number(salonWidget.gapBetweenBookingsMin)) ? Number(salonWidget.gapBetweenBookingsMin) : 15,
+                    intervalMin: Number.isFinite(Number(salonWidget.intervalMin)) ? Number(salonWidget.intervalMin) : 15,
+                    useTimeline: salonWidget.useTimeline !== false,
+                },
+                festiveSpace: {
+                    title: safeStr(festiveSpace.title) || "Espaço Festivo",
+                    gallery: {
+                        images: Array.isArray(festiveSpace.gallery.images) ? festiveSpace.gallery.images.map((x) => safeStr(x)).filter(Boolean) : [],
+                    },
+                    pricing: {
+                        basePricePerNight: Number.isFinite(Number(festiveSpace.pricing.basePricePerNight)) ? Number(festiveSpace.pricing.basePricePerNight) : 0,
+                        discounts: Array.isArray(festiveSpace.pricing.discounts) ? festiveSpace.pricing.discounts.slice(0, 2) : [],
+                        checkInFrom: safeStr(festiveSpace.pricing.checkInFrom) || "14:00",
+                        checkOutUntil: safeStr(festiveSpace.pricing.checkOutUntil) || "12:00",
+                    },
+                    amenities: Array.isArray(festiveSpace.amenities) ? festiveSpace.amenities : [],
+                    description: String(festiveSpace.description ?? ""),
+                },
+                accommodations: {
+                    title: safeStr(accommodations.title) || "Acomodações",
+                    units: Array.isArray(accommodations.units)
+                        ? accommodations.units.map((u) => ({
+                            id: safeStr(u.id) || uniqueId("unit"),
+                            name: safeStr(u.name) || "Acomodação",
+                            gallery: {
+                                images: Array.isArray(u.gallery.images) ? u.gallery.images.map((x) => safeStr(x)).filter(Boolean) : [],
+                            },
+                            pricing: {
+                                basePricePerNight: Number.isFinite(Number(u.pricing.basePricePerNight)) ? Number(u.pricing.basePricePerNight) : 0,
+                                discounts: Array.isArray(u.pricing.discounts) ? u.pricing.discounts.slice(0, 2) : [],
+                                checkInFrom: safeStr(u.pricing.checkInFrom) || "14:00",
+                                checkOutUntil: safeStr(u.pricing.checkOutUntil) || "12:00",
+                            },
+                            amenities: Array.isArray(u.amenities) ? u.amenities : [],
+                            description: String(u.description ?? ""),
+                            active: u.active !== false,
+                        }))
+                        : [],
+                },
+            };
+
+            const payload = {
+                slug,
+                name: nextConfigToSave.nome ?? "Cliente",
+                businessType: normalizeBusinessTypeClient(nextConfigToSave.segmento ?? "barbearia"),
+                siteConfigJson,
+                themeJson: nextConfigToSave.theme ?? null,
+                brand: {
+                    logoUrl: brand.logoUrl ?? null,
+                    bgUrl: brand.bgUrl ?? null,
+                    primaryColor: primary ?? null,
+                    logoX: brand.logoX ?? null,
+                    logoY: brand.logoY ?? null,
+                    logoSize: brand.logoSize ?? null,
+                },
+            };
+
+            const res = await fetch(`/api/admin/tenants/${encodeURIComponent(slug)}`, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(payload),
+            });
+
+            let data: any = null;
+            try {
+                data = await res.json();
+            } catch {
+                throw new Error("Resposta inválida da API (JSON quebrado)");
+            }
+
+            if (!res.ok) {
+                throw new Error((data as any)?.error ?? `Falha ao salvar (HTTP ${res.status})`);
+            }
+
+            setConfig(nextConfigToSave);
+            setStatus("Salvo no Neon ✅");
+            await loadFromDb();
+            setTimeout(() => setStatus(""), 2500);
+        } catch (e: any) {
+            setDbErr(e?.message ?? "Erro ao salvar no Neon.");
+        } finally {
+            setLoadingDb(false);
+        }
+    }
+
+    function salvarLocal() {
+        // ✅ Salva TUDO no local (debug), não só bookingFlow
+        const pack = {
+            ...config,
+            brand,
+            services,
+            staff,
+            themeColors,
+            customerFields,
+            slider,
+            terms,
+            socials,
+            location,
+            notifications,
+            calendar: calendarConfig,
+            textWidget,
+            salon: salonWidget,
+            festiveSpace,
+            accommodations,
+        } as any;
+
+        saveTenantConfig(slug, pack);
+        setStatus("Salvo LOCAL ✅ (debug)");
+        setTimeout(() => setStatus(""), 2000);
+    }
+
+    function resetarParaDemo() {
+        const original = DEMO_TENANTS.find((t) => t.slug === slug);
+        if (!original) return;
+
+        saveTenantConfig(slug, original);
+        setConfig(original);
+
+        setBrand({
+            logoUrl: null,
+            bgUrl: null,
+            primaryColor: original.theme.primary ?? "#22c55e",
+            logoX: 24,
+            logoY: 18,
+            logoSize: 64,
+        });
+
+        setThemeColors({
+            primary: clampColor(original.theme.primary ?? "#22c55e", "#22c55e"),
+            text: "#E5E7EB",
+            title: "#FFFFFF",
+            secondary: "#0B1220",
+            choicePay: clampColor(original.theme.primary ?? "#22c55e", "#22c55e"),
+            calendar: {
+                number: "#E5E7EB",
+                selected: clampColor(original.theme.primary ?? "#22c55e", "#22c55e"),
+            },
+        });
+
+        setServices([
+            { id: "corte", name: "Corte", price: 35, description: "Descrição do serviço", durationMin: 30 },
+            { id: "barba", name: "Barba", price: 25, description: "Descrição do serviço", durationMin: 30 },
+            { id: "corte-barba", name: "Corte + Barba", price: 55, description: "Descrição do serviço", durationMin: 60 },
+        ]);
+
+        setStaff([
+            { id: "joao", name: "João", photoUrl: "", active: true, availability: { intervalMin: 30, weekly: {} } },
+            { id: "maria", name: "Maria", photoUrl: "", active: true, availability: { intervalMin: 30, weekly: {} } },
+            { id: "diego", name: "Diego", photoUrl: "", active: true, availability: { intervalMin: 30, weekly: {} } },
+            { id: "ana", name: "Ana", photoUrl: "", active: true, availability: { intervalMin: 30, weekly: {} } },
+        ]);
+
+        setCustomerFields({ cpfRequired: false, emailRequired: false });
+        setSlider({ images: [], intervalMs: 3500, fadeMs: 450 });
+        setTerms({ title: "Termos e condições", text: "Escreva aqui seus termos..." });
+        setSocials({ instagram: "", tiktok: "" });
+        setLocation({ address: "", mapsUrl: "" });
+        setNotifications({
+            ownerEmail: "",
+            ownerWhatsapp: "",
+            confirmationMessage:
+                "Olá {cliente_nome}! Seu agendamento foi confirmado para {data} às {hora}. Serviço: {servico}. Profissional: {profissional}.",
+        });
+
+        setCalendarConfig({ intervalMin: 30 });
+        setTextWidget({ mode: "title", content: "Bem-vindo!", align: "left" });
+        setSalonWidget({ enabled: true, maxServicesPerBooking: 2, gapBetweenBookingsMin: 15, intervalMin: 15, useTimeline: true });
+
+        setFestiveSpace({
+            title: "Espaço Festivo",
+            gallery: { images: [] },
+            pricing: { basePricePerNight: 250, discounts: [], checkInFrom: "14:00", checkOutUntil: "12:00" },
+            amenities: [],
+            description: "Descreva seu espaço aqui.\nVocê pode usar enter para quebrar linhas.",
+        });
+
+        setAccommodations({
+            title: "Acomodações",
+            units: [
+                {
+                    id: "chale-1",
+                    name: "Chalé 1",
+                    gallery: { images: [] },
+                    pricing: { basePricePerNight: 220, discounts: [], checkInFrom: "14:00", checkOutUntil: "12:00" },
+                    amenities: [],
+                    description: "Descrição da acomodação.\nCom enter, fica multiline.",
+                    active: true,
+                },
+            ],
+        });
+
+        setSelectedWidget(null);
+
+        setStatus("Resetado para o padrão ✅ (local)");
+        setTimeout(() => setStatus(""), 2500);
+    }
+
+    function limparCustomizacao() {
+        clearTenantConfig(slug);
+        const original = DEMO_TENANTS.find((t) => t.slug === slug);
+        if (original) setConfig(original);
+        setStatus("Customização removida ✅ (local)");
+        setTimeout(() => setStatus(""), 2500);
+    }
+
+    /* =======================
+    Drawer content (editor por widget)
+    ======================= */
+
+    function addService() {
+        setServices((arr) => [...arr, { id: uniqueId("svc"), name: "Novo serviço", price: 0, description: "", durationMin: 30 }]);
+    }
+    function removeService(id: string) {
+        setServices((arr) => arr.filter((s) => s.id !== id));
+    }
+    function updateService(id: string, patch: Partial<ServiceItem>) {
+        setServices((arr) => arr.map((s) => (s.id === id ? { ...s, ...patch } : s)));
+    }
+
+    function addStaff() {
+        setStaff((arr) => [...arr, { id: uniqueId("staff"), name: "Novo profissional", photoUrl: "", active: true, availability: { intervalMin: calendarConfig.intervalMin, weekly: {} } }]);
+    }
+    function removeStaff(id: string) {
+        setStaff((arr) => arr.filter((p) => p.id !== id));
+    }
+    function updateStaff(id: string, patch: Partial<StaffItem>) {
+        setStaff((arr) => arr.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+    }
+
+    function addAccommodationUnit() {
+        setAccommodations((cur) => ({
+            ...cur,
+            units: [
+                ...(cur.units ?? []),
+                {
+                    id: uniqueId("unit"),
+                    name: "Nova acomodação",
+                    gallery: { images: [] },
+                    pricing: { basePricePerNight: 200, discounts: [], checkInFrom: "14:00", checkOutUntil: "12:00" },
+                    amenities: [],
+                    description: "",
+                    active: true,
+                },
+            ],
+        }));
+    }
+
+    function updateAccommodationUnit(id: string, patch: Partial<AccommodationUnit>) {
+        setAccommodations((cur) => ({
+            ...cur,
+            units: (cur.units ?? []).map((u) => (u.id === id ? { ...u, ...patch } : u)),
+        }));
+    }
+
+    function removeAccommodationUnit(id: string) {
+        setAccommodations((cur) => ({
+            ...cur,
+            units: (cur.units ?? []).filter((u) => u.id !== id),
+        }));
+    }
+
+    // ✅ widgets disponíveis
+    const availableWidgets: EditorWidget[] = [
+        "profissional_com_foto",
+        "servico_com_valor",
+        "calendario",
+        "dados_pessoais",
+        "texto",
+        "slider_imagens",
+        "termo",
+        "redes_sociais",
+        "pagamento",
+        "localizacao",
+        "salao_beleza",
+        "espaco_festivo",
+        "acomodacoes",
+    ];
+
+    /* =======================
+    Premium layout
+    ======================= */
+
+    return (
+        <div style={screen}>
+            <div style={topbar}>
+                <div style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}>
+                    <div style={brandMark}>
+                        <span style={{ fontWeight: 1000 }}>TimeFlow</span>
+                        <span style={{ opacity: 0.65, fontSize: 12 }}>Editor</span>
+                    </div>
+
+                    <div style={{ minWidth: 0 }}>
+                        <div style={{ fontWeight: 950, fontSize: 14, color: themeColors.title }}>
+                            {config.nome}
+                            <span style={{ opacity: 0.65, fontWeight: 800, marginLeft: 8 }}>({slug})</span>
+                        </div>
+                        <div style={{ fontSize: 12, opacity: 0.72, color: themeColors.text }}>
+                            Modo edição premium. Clique em um widget na prévia para editar.
+                        </div>
+                    </div>
+                </div>
+
+                <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                    <MiniButton onClick={salvarNeon} variant="primary" disabled={loadingDb}>
+                        {loadingDb ? "Salvando…" : "Salvar (Neon) ⭐"}
+                    </MiniButton>
+
+                    <MiniButton onClick={loadFromDb} disabled={loadingDb}>
+                        {loadingDb ? "Carregando…" : "Recarregar (Neon)"}
+                    </MiniButton>
+
+                    <MiniButton onClick={salvarLocal}>Salvar LOCAL</MiniButton>
+                    <MiniButton onClick={resetarParaDemo}>Resetar padrão</MiniButton>
+                    <MiniButton onClick={limparCustomizacao}>Limpar customização</MiniButton>
+                </div>
+            </div>
+
+            {status || dbErr ? (
+                <div style={toastRow}>
+                    {status ? <div style={toastOk}>{status}</div> : null}
+                    {dbErr ? <div style={toastErr}>{dbErr}</div> : null}
+                </div>
+            ) : null}
+
+            <div style={layout}>
+                {/* LEFT: Sidebar */}
+                <div style={sidebar}>
+                    {/* Page selector */}
+                    <div style={card}>
+                        <div style={cardTitleRow}>
+                            <div style={{ display: "grid", gap: 2 }}>
+                                <div style={{ fontWeight: 1000, fontSize: 13 }}>Páginas (até 3 etapas)</div>
+                                <div style={{ fontSize: 12, opacity: 0.75 }}>Escolha a etapa e monte os widgets.</div>
+                            </div>
+                        </div>
+
+                        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                            <Pill active={pagina === 0} label="1" onClick={() => setPagina(0)} accent={effectivePrimary} />
+                            <Pill active={pagina === 1} label="2" onClick={() => setPagina(1)} accent={effectivePrimary} />
+                            <Pill active={pagina === 2} label="3" onClick={() => setPagina(2)} accent={effectivePrimary} />
+                        </div>
+
+                        <Divider />
+
+                        <div style={{ fontSize: 13, fontWeight: 950, color: effectivePrimary }}>
+                            Página {pagina + 1}: {page.title}
+                        </div>
+                        <div style={{ fontSize: 12, opacity: 0.75, marginTop: 6 }}>
+                            Dica: pág 1 escolhas, pág 2 calendário, pág 3 dados/termos.
+                        </div>
+                    </div>
+
+                    {/* Widgets picker */}
+                    <div style={card}>
+                        <div style={cardTitleRow}>
+                            <div style={{ display: "grid", gap: 2 }}>
+                                <div style={{ fontWeight: 1000, fontSize: 13 }}>Widgets</div>
+                                <div style={{ fontSize: 12, opacity: 0.75 }}>Adicione na página e edite clicando na prévia.</div>
+                            </div>
+                        </div>
+
+                        <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+                            <div style={{ fontSize: 12, opacity: 0.7 }}>Disponíveis</div>
+                            <div style={chipsWrap}>
+                                {availableWidgets.map((w) => (
+                                    <button key={String(w)} onClick={() => addWidget(w)} style={chipAdd}>
+                                        + {human(w)}
+                                    </button>
+                                ))}
+                            </div>
+
+                            <Divider />
+
+                            <div style={{ fontSize: 12, opacity: 0.7 }}>Na página atual</div>
+
+                            {page.widgets.length === 0 ? (
+                                <div style={{ fontSize: 12, opacity: 0.72 }}>Nenhum widget nesta página. Adicione acima.</div>
+                            ) : (
+                                <div style={{ display: "grid", gap: 10 }}>
+                                    {(page.widgets as any[]).map((w) => {
+                                        const isSel = selectedWidget === (w as any);
+                                        return (
+                                            <div
+                                                key={String(w)}
+                                                style={{
+                                                    ...listItem,
+                                                    borderColor: isSel ? "rgba(34,197,94,0.35)" : "rgba(255,255,255,0.12)",
+                                                }}
+                                            >
+                                                <div style={{ minWidth: 0 }}>
+                                                    <div style={{ fontWeight: 950, fontSize: 13, color: isSel ? effectivePrimary : "white" }}>
+                                                        {human(w as any)}
+                                                    </div>
+                                                    <div style={{ fontSize: 12, opacity: 0.72, marginTop: 2 }}>{desc(w as any)}</div>
+                                                </div>
+
+                                                <div style={{ display: "flex", gap: 6 }}>
+                                                    <button onClick={() => moveWidget(w as any, -1)} style={iconBtn} title="Subir">
+                                                        ↑
+                                                    </button>
+                                                    <button onClick={() => moveWidget(w as any, 1)} style={iconBtn} title="Descer">
+                                                        ↓
+                                                    </button>
+                                                    <button onClick={() => removeWidget(w as any)} style={iconBtnDanger} title="Remover">
+                                                        ✕
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    </div>
+
+                    {/* Notificações */}
+                    <div style={card}>
+                        <div style={cardTitleRow}>
+                            <div style={{ display: "grid", gap: 2 }}>
+                                <div style={{ fontWeight: 1000, fontSize: 13 }}>Notificações</div>
+                                <div style={{ fontSize: 12, opacity: 0.75 }}>Mensagem de confirmação + contatos do dono.</div>
+                            </div>
+                        </div>
+
+                        <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+                            <Input
+                                label="E-mail do estabelecimento"
+                                value={notifications.ownerEmail}
+                                placeholder="contato@seunegocio.com"
+                                onChange={(v) => setNotifications((n) => ({ ...n, ownerEmail: v }))}
+                            />
+                            <Input
+                                label="WhatsApp do estabelecimento"
+                                value={notifications.ownerWhatsapp}
+                                placeholder="+55DDDNÚMERO"
+                                onChange={(v) => setNotifications((n) => ({ ...n, ownerWhatsapp: v }))}
+                            />
+
+                            <TextArea
+                                label="Mensagem de confirmação"
+                                value={notifications.confirmationMessage}
+                                rows={5}
+                                onChange={(v) => setNotifications((n) => ({ ...n, confirmationMessage: v }))}
+                                placeholder="Use {cliente_nome} {data} {hora} {servico} {profissional} {endereco}"
+                            />
+
+                            <div style={{ fontSize: 12, opacity: 0.72 }}>
+                                Variáveis: <b>{"{cliente_nome}"}</b> <b>{"{data}"}</b> <b>{"{hora}"}</b> <b>{"{servico}"}</b> <b>{"{profissional}"}</b>{" "}
+                                <b>{"{endereco}"}</b>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                {/* RIGHT: Main */}
+                <div style={main}>
+                    {/* Premium brand + theme */}
+                    <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1.2fr 1fr", gap: 12, minWidth: 0 }}>
+                        <div style={card}>
+                            <div style={cardTitleRow}>
+                                <div style={{ display: "grid", gap: 2 }}>
+                                    <div style={{ fontWeight: 1000, fontSize: 13 }}>Fundo</div>
+                                    <div style={{ fontSize: 12, opacity: 0.75 }}>URL de imagem (CDN/storage).</div>
+                                </div>
+                            </div>
+
+                            <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+                                <Input
+                                    label="URL do fundo"
+                                    value={brand.bgUrl ?? ""}
+                                    onChange={(v) => setBrand((b) => ({ ...b, bgUrl: v.trim() ? v.trim() : null }))}
+                                />
+                                <div style={{ fontSize: 12, opacity: 0.68 }}>Dica: imagens otimizadas (webp/jpg) deixam o booking rápido.</div>
+                            </div>
+                        </div>
+
+                        <div style={card}>
+                            <div style={cardTitleRow}>
+                                <div style={{ display: "grid", gap: 2 }}>
+                                    <div style={{ fontWeight: 1000, fontSize: 13 }}>Logo do estabelecimento</div>
+                                    <div style={{ fontSize: 12, opacity: 0.75 }}>URL + posição e tamanho (px).</div>
+                                </div>
+                            </div>
+
+                            <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+                                <Input
+                                    label="URL da logo"
+                                    value={brand.logoUrl ?? ""}
+                                    onChange={(v) => setBrand((b) => ({ ...b, logoUrl: v.trim() ? v.trim() : null }))}
+                                />
+
+                                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, minWidth: 0 }}>
+                                    <Input label="X" value={String(brand.logoX ?? 24)} onChange={(v) => setBrand((b) => ({ ...b, logoX: toNumOrNull(v) ?? 0 }))} />
+                                    <Input label="Y" value={String(brand.logoY ?? 18)} onChange={(v) => setBrand((b) => ({ ...b, logoY: toNumOrNull(v) ?? 0 }))} />
+                                    <Input
+                                        label="Tamanho"
+                                        value={String(brand.logoSize ?? 64)}
+                                        onChange={(v) => setBrand((b) => ({ ...b, logoSize: toNumOrNull(v) ?? 64 }))}
+                                    />
+                                </div>
+                            </div>
+                        </div>
+
+                        <div style={card}>
+                            <div style={cardTitleRow}>
+                                <div style={{ display: "grid", gap: 2 }}>
+                                    <div style={{ fontWeight: 1000, fontSize: 13 }}>Cores</div>
+                                    <div style={{ fontSize: 12, opacity: 0.75 }}>Palheta (sem digitar hex).</div>
+                                </div>
+                            </div>
+
+                            <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+                                <ColorPicker label="Cor primária" value={themeColors.primary} onChange={(v) => setThemeColors((t) => ({ ...t, primary: v }))} />
+                                <ColorPicker label="Cor de textos" value={themeColors.text} onChange={(v) => setThemeColors((t) => ({ ...t, text: v }))} />
+                                <ColorPicker label="Cor de títulos" value={themeColors.title} onChange={(v) => setThemeColors((t) => ({ ...t, title: v }))} />
+                                <ColorPicker label="Cor secundária (cards/base)" value={themeColors.secondary} onChange={(v) => setThemeColors((t) => ({ ...t, secondary: v }))} />
+                                <ColorPicker label="Botões/seleções/pagamento" value={themeColors.choicePay} onChange={(v) => setThemeColors((t) => ({ ...t, choicePay: v }))} />
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Preview */}
+                    <div style={{ marginTop: 12, position: "relative", minWidth: 0 }}>
+                        <div style={previewShell}>
+                            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12 }}>
+                                <div style={{ display: "grid", gap: 2 }}>
+                                    <div style={{ fontWeight: 1000, fontSize: 13 }}>Prévia da página {pagina + 1}</div>
+                                    <div style={{ fontSize: 12, opacity: 0.75 }}>Clique em um widget abaixo para editar (abre painel).</div>
+                                </div>
+
+                                <div style={{ fontSize: 12, opacity: 0.75 }}>
+                                    Booking: <b>/t/cliente-teste/booking</b>
+                                </div>
+                            </div>
+
+                            <Divider />
+
+                            {/* Hero Premium */}
+                            <div style={{ ...heroPreview, ...previewBgStyle }}>
+                                <div style={heroOverlay} />
+                                {brand.logoUrl ? <img src={brand.logoUrl} alt="logo" style={previewLogoStyle as any} /> : null}
+
+                                <div style={{ position: "relative", zIndex: 2 }}>
+                                    <div style={{ fontWeight: 1000, color: themeColors.title, fontSize: 18 }}>{config.nome}</div>
+                                    <div style={{ opacity: 0.85, fontSize: 12, marginTop: 6, color: themeColors.text }}>
+                                        Tema premium ativo (fundo + logo + cores). ✨
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* Widgets in preview */}
+                            <div style={{ marginTop: 12, display: "grid", gap: 10 }}>
+                                {page.widgets.length === 0 ? (
+                                    <div style={{ fontSize: 12, opacity: 0.75 }}>Nenhum widget nesta página.</div>
+                                ) : (
+                                    (page.widgets as any[]).map((w) => {
+                                        const ww = w as EditorWidget;
+                                        const isSel = selectedWidget === ww;
+
+                                        return (
+                                            <div
+                                                key={String(w)}
+                                                style={{
+                                                    ...widgetTile,
+                                                    borderColor: isSel ? "rgba(34,197,94,0.40)" : "rgba(255,255,255,0.12)",
+                                                    boxShadow: isSel ? "0 0 0 3px rgba(34,197,94,0.14)" : "none",
+                                                }}
+                                                onClick={() => setSelectedWidget(ww)}
+                                                role="button"
+                                                tabIndex={0}
+                                            >
+                                                <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center" }}>
+                                                    <div style={{ minWidth: 0 }}>
+                                                        <div style={{ fontWeight: 1000, color: isSel ? effectivePrimary : themeColors.title }}>{human(ww)}</div>
+                                                        <div style={{ fontSize: 12, opacity: 0.78, marginTop: 4, color: themeColors.text }}>{desc(ww)}</div>
+                                                    </div>
+
+                                                    <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                                                        <div style={{ ...chipStyle, borderColor: "rgba(255,255,255,0.12)" }}>
+                                                            <span style={{ fontSize: 12, opacity: 0.9 }}>{isSel ? "Editando" : "Clique para editar"}</span>
+                                                        </div>
+
+                                                        <button
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                removeWidget(ww);
+                                                            }}
+                                                            style={tinyDanger}
+                                                            title="Remover da página"
+                                                        >
+                                                            Remover
+                                                        </button>
+                                                    </div>
+                                                </div>
+
+                                                <div style={{ marginTop: 10, fontSize: 12, opacity: 0.72, color: themeColors.text }}>
+                                                    {ww === "pagamento" ? (
+                                                        <span>✅ Mantido do jeito atual. Mercado Pago permanece intacto.</span>
+                                                    ) : ww === "calendario" ? (
+                                                        <span>
+                                                            Intervalo: <b>{calendarConfig.intervalMin}min</b> | número {themeColors.calendar.number} | seleção {themeColors.calendar.selected}
+                                                        </span>
+                                                    ) : ww === "texto" ? (
+                                                        <span>
+                                                            Modo: <b>{textWidget.mode === "title" ? "Título" : "Texto"}</b> | alinhamento: {textWidget.align}
+                                                        </span>
+                                                    ) : ww === "salao_beleza" ? (
+                                                        <span>
+                                                            Timeline: {salonWidget.useTimeline ? "✅" : "❌"} | até {salonWidget.maxServicesPerBooking} serviço(s) | gap {salonWidget.gapBetweenBookingsMin}min
+                                                        </span>
+                                                    ) : ww === "espaco_festivo" ? (
+                                                        <span>
+                                                            {festiveSpace.gallery.images.length} foto(s) | R$ {festiveSpace.pricing.basePricePerNight}/noite | {festiveSpace.amenities.length} itens no “oferece”
+                                                        </span>
+                                                    ) : ww === "acomodacoes" ? (
+                                                        <span>
+                                                            {accommodations.units.filter((u) => u.active !== false).length} acomodação(ões) ativa(s) | seleção premium no booking público
+                                                        </span>
+                                                    ) : null}
+                                                </div>
+                                            </div>
+                                        );
+                                    })
+                                )}
+                            </div>
+                        </div>
+
+                        {/* Drawer editor */}
+                        {selectedWidget ? (
+                            <div style={drawerWrap}>
+                                <div style={drawer}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                                        <div style={{ minWidth: 0 }}>
+                                            <div style={{ fontWeight: 1000, color: themeColors.title, fontSize: 13 }}>
+                                                Editando: <span style={{ color: effectivePrimary }}>{human(selectedWidget)}</span>
+                                            </div>
+                                            <div style={{ fontSize: 12, opacity: 0.75, color: themeColors.text }}>{desc(selectedWidget)}</div>
+                                        </div>
+
+                                        <div style={{ display: "flex", gap: 8 }}>
+                                            <button onClick={() => setSelectedWidget(null)} style={tinyBtn}>
+                                                Fechar
+                                            </button>
+                                        </div>
+                                    </div>
+
+                                    <Divider />
+
+                                    {/* WIDGET EDITORS */}
+
+                                    {selectedWidget === "servico_com_valor" ? (
+                                        <div style={{ display: "grid", gap: 10 }}>
+                                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                                                <div style={{ fontWeight: 950 }}>Serviços</div>
+                                                <button onClick={addService} style={tinyBtn}>
+                                                    + Adicionar
+                                                </button>
+                                            </div>
+
+                                            <div style={hintBox}>
+                                                <div style={{ fontWeight: 900, fontSize: 12 }}>Duração do serviço</div>
+                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                    A duração é usada pelo widget <b>Salão de beleza</b> para montar a timeline e bloquear horários.
+                                                </div>
+                                            </div>
+
+                                            <div style={{ display: "grid", gap: 10 }}>
+                                                {services.map((s) => (
+                                                    <div key={s.id} style={drawerCard}>
+                                                        <button onClick={() => removeService(s.id)} style={tinyDanger}>
+                                                            Remover
+                                                        </button>
+
+                                                        <div style={{ display: "grid", gap: 10 }}>
+                                                            <div style={{ display: "grid", gridTemplateColumns: "1fr 140px", gap: 10, minWidth: 0 }}>
+                                                                <Input
+                                                                    label="Nome"
+                                                                    value={s.name}
+                                                                    onChange={(v) => {
+                                                                        const name = v;
+                                                                        updateService(s.id, { name, id: s.id || slugifyId(name) });
+                                                                    }}
+                                                                />
+                                                                <Input
+                                                                    label="Preço (R$)"
+                                                                    value={String(s.price ?? 0)}
+                                                                    onChange={(v) => updateService(s.id, { price: Number.isFinite(Number(v)) ? Number(v) : 0 })}
+                                                                />
+                                                            </div>
+
+                                                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                                                <NumberSelect
+                                                                    label="Duração (min)"
+                                                                    value={Number.isFinite(Number(s.durationMin)) ? Number(s.durationMin) : 30}
+                                                                    options={[15, 20, 30, 40, 45, 50, 60, 75, 90, 120]}
+                                                                    onChange={(n) => updateService(s.id, { durationMin: n })}
+                                                                />
+                                                                <div style={{ fontSize: 12, opacity: 0.75, display: "grid", alignContent: "end" }}>
+                                                                    Dica: manicure 45min, escova 60min, etc.
+                                                                </div>
+                                                            </div>
+
+                                                            <TextArea label="Descrição" value={s.description} onChange={(v) => updateService(s.id, { description: v })} rows={3} />
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "profissional_com_foto" ? (
+                                        <div style={{ display: "grid", gap: 10 }}>
+                                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+                                                <div style={{ fontWeight: 950 }}>Profissionais</div>
+                                                <button onClick={addStaff} style={tinyBtn}>
+                                                    + Adicionar
+                                                </button>
+                                            </div>
+
+                                            <div style={hintBox}>
+                                                <div style={{ fontWeight: 900, fontSize: 12 }}>Intervalo por profissional (opcional)</div>
+                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                    Se você quiser, pode deixar cada profissional com um intervalo diferente. Se vazio, usa o intervalo do widget Calendário.
+                                                </div>
+                                            </div>
+
+                                            <div style={{ display: "grid", gap: 10 }}>
+                                                {staff.map((p) => (
+                                                    <div key={p.id} style={drawerCard}>
+                                                        <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center" }}>
+                                                            <div style={{ display: "flex", gap: 10, alignItems: "center", minWidth: 0 }}>
+                                                                <div
+                                                                    style={{
+                                                                        width: 40,
+                                                                        height: 40,
+                                                                        borderRadius: 14,
+                                                                        overflow: "hidden",
+                                                                        border: "1px solid rgba(255,255,255,0.12)",
+                                                                        background: "rgba(0,0,0,0.25)",
+                                                                    }}
+                                                                >
+                                                                    {p.photoUrl ? <img src={p.photoUrl} alt="preview" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : null}
+                                                                </div>
+                                                                <div style={{ minWidth: 0 }}>
+                                                                    <div
+                                                                        style={{
+                                                                            fontWeight: 950,
+                                                                            color: themeColors.title,
+                                                                            fontSize: 13,
+                                                                            overflow: "hidden",
+                                                                            textOverflow: "ellipsis",
+                                                                            whiteSpace: "nowrap",
+                                                                        }}
+                                                                    >
+                                                                        {p.name || "Profissional"}
+                                                                    </div>
+                                                                    <div style={{ fontSize: 12, opacity: 0.7, color: themeColors.text }}>{p.active ? "Ativo" : "Inativo"}</div>
+                                                                </div>
+                                                            </div>
+
+                                                            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                                                                <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, opacity: 0.9 }}>
+                                                                    <input type="checkbox" checked={p.active} onChange={(e) => updateStaff(p.id, { active: e.target.checked })} />
+                                                                    Ativo
+                                                                </label>
+
+                                                                <button onClick={() => removeStaff(p.id)} style={tinyDanger}>
+                                                                    Remover
+                                                                </button>
+                                                            </div>
+                                                        </div>
+
+                                                        <div style={{ marginTop: 10, display: "grid", gap: 10 }}>
+                                                            <Input label="Nome" value={p.name} onChange={(v) => updateStaff(p.id, { name: v, id: p.id || slugifyId(v) })} />
+                                                            <Input label="Foto (URL)" value={p.photoUrl} onChange={(v) => updateStaff(p.id, { photoUrl: v })} placeholder="https://..." />
+
+                                                            <NumberSelect
+                                                                label="Intervalo do calendário para este profissional"
+                                                                value={Number.isFinite(Number(p.availability?.intervalMin)) ? Number(p.availability?.intervalMin) : calendarConfig.intervalMin}
+                                                                options={[15, 20, 30, 40, 45, 60, 75, 90, 120]}
+                                                                onChange={(n) => updateStaff(p.id, { availability: { ...(p.availability ?? {}), intervalMin: n } })}
+                                                                hint="Se quiser tudo igual, use o mesmo valor do widget Calendário."
+                                                            />
+
+                                                            <div style={hintBox}>
+                                                                <div style={{ fontWeight: 900, fontSize: 12 }}>Horários disponíveis (por profissional)</div>
+                                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                                    Aqui fica preparado no JSON. No booking público, a gente vai fazer isso refletir na timeline e bloquear por profissional.
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "dados_pessoais" ? (
+                                        <div style={{ display: "grid", gap: 12 }}>
+                                            <div style={hintBox}>
+                                                <div style={{ fontWeight: 950 }}>Obrigatoriedade dos campos</div>
+                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                    Nome e telefone continuam obrigatórios ✅. Aqui você controla CPF e E-mail.
+                                                </div>
+                                            </div>
+
+                                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                                <label style={toggleCard}>
+                                                    <div>
+                                                        <div style={{ fontWeight: 950 }}>CPF obrigatório</div>
+                                                        <div style={{ fontSize: 12, opacity: 0.75 }}>Se ligado, o cliente precisa informar CPF.</div>
+                                                    </div>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={customerFields.cpfRequired}
+                                                        onChange={(e) => setCustomerFields((c) => ({ ...c, cpfRequired: e.target.checked }))}
+                                                    />
+                                                </label>
+
+                                                <label style={toggleCard}>
+                                                    <div>
+                                                        <div style={{ fontWeight: 950 }}>E-mail obrigatório</div>
+                                                        <div style={{ fontSize: 12, opacity: 0.75 }}>Se ligado, o cliente precisa informar e-mail.</div>
+                                                    </div>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={customerFields.emailRequired}
+                                                        onChange={(e) => setCustomerFields((c) => ({ ...c, emailRequired: e.target.checked }))}
+                                                    />
+                                                </label>
+                                            </div>
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "texto" ? (
+                                        <div style={{ display: "grid", gap: 12 }}>
+                                            <div style={hintBox}>
+                                                <div style={{ fontWeight: 950 }}>Widget Texto</div>
+                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                    Você escolhe se é <b>título</b> ou <b>texto</b>. Enter quebra linha.
+                                                </div>
+                                            </div>
+
+                                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                                <label style={toggleCard}>
+                                                    <div>
+                                                        <div style={{ fontWeight: 950 }}>Modo Título</div>
+                                                        <div style={{ fontSize: 12, opacity: 0.75 }}>Tipografia maior</div>
+                                                    </div>
+                                                    <input
+                                                        type="radio"
+                                                        name="text_mode"
+                                                        checked={textWidget.mode === "title"}
+                                                        onChange={() => setTextWidget((t) => ({ ...t, mode: "title" }))}
+                                                    />
+                                                </label>
+
+                                                <label style={toggleCard}>
+                                                    <div>
+                                                        <div style={{ fontWeight: 950 }}>Modo Texto</div>
+                                                        <div style={{ fontSize: 12, opacity: 0.75 }}>Parágrafo</div>
+                                                    </div>
+                                                    <input
+                                                        type="radio"
+                                                        name="text_mode"
+                                                        checked={textWidget.mode === "text"}
+                                                        onChange={() => setTextWidget((t) => ({ ...t, mode: "text" }))}
+                                                    />
+                                                </label>
+                                            </div>
+
+                                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                                <label style={toggleCard}>
+                                                    <div>
+                                                        <div style={{ fontWeight: 950 }}>Alinhamento esquerda</div>
+                                                    </div>
+                                                    <input
+                                                        type="radio"
+                                                        name="text_align"
+                                                        checked={(textWidget.align ?? "left") === "left"}
+                                                        onChange={() => setTextWidget((t) => ({ ...t, align: "left" }))}
+                                                    />
+                                                </label>
+
+                                                <label style={toggleCard}>
+                                                    <div>
+                                                        <div style={{ fontWeight: 950 }}>Alinhamento centro</div>
+                                                    </div>
+                                                    <input
+                                                        type="radio"
+                                                        name="text_align"
+                                                        checked={textWidget.align === "center"}
+                                                        onChange={() => setTextWidget((t) => ({ ...t, align: "center" }))}
+                                                    />
+                                                </label>
+                                            </div>
+
+                                            <TextArea
+                                                label="Conteúdo"
+                                                value={textWidget.content}
+                                                onChange={(v) => setTextWidget((t) => ({ ...t, content: v }))}
+                                                rows={7}
+                                                placeholder="Digite aqui…"
+                                            />
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "slider_imagens" ? (
+                                        <div style={{ display: "grid", gap: 10 }}>
+                                            <div style={hintBox}>
+                                                <div style={{ fontWeight: 950 }}>Slide de imagens</div>
+                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                    Adicione URLs. No booking, vai deslizar automaticamente com transição suave (fade).
+                                                </div>
+                                            </div>
+
+                                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                                <Input
+                                                    label="Intervalo (ms)"
+                                                    value={String(slider.intervalMs)}
+                                                    onChange={(v) => setSlider((s) => ({ ...s, intervalMs: Number.isFinite(Number(v)) ? Number(v) : 3500 }))}
+                                                />
+                                                <Input
+                                                    label="Fade (ms)"
+                                                    value={String(slider.fadeMs)}
+                                                    onChange={(v) => setSlider((s) => ({ ...s, fadeMs: Number.isFinite(Number(v)) ? Number(v) : 450 }))}
+                                                />
+                                            </div>
+
+                                            <ImagesEditor
+                                                label="Imagens"
+                                                images={slider.images}
+                                                onChange={(imgs) => setSlider((s) => ({ ...s, images: imgs }))}
+                                            />
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "termo" ? (
+                                        <div style={{ display: "grid", gap: 10 }}>
+                                            <Input label="Título" value={terms.title} onChange={(v) => setTerms((t) => ({ ...t, title: v }))} />
+                                            <TextArea label="Texto (abre ao clicar)" value={terms.text} onChange={(v) => setTerms((t) => ({ ...t, text: v }))} rows={8} />
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "redes_sociais" ? (
+                                        <div style={{ display: "grid", gap: 10 }}>
+                                            <div style={hintBox}>
+                                                <div style={{ fontWeight: 950 }}>“Nos siga nas redes sociais”</div>
+                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                    No booking vamos renderizar ícones e links (Instagram / TikTok).
+                                                </div>
+                                            </div>
+
+                                            <Input label="Instagram (URL)" value={socials.instagram} onChange={(v) => setSocials((s) => ({ ...s, instagram: v }))} placeholder="https://instagram.com/..." />
+                                            <Input label="TikTok (URL)" value={socials.tiktok} onChange={(v) => setSocials((s) => ({ ...s, tiktok: v }))} placeholder="https://tiktok.com/@..." />
+                                        </div>
+                                    ) : null}
+
+
+                                    {selectedWidget === "localizacao" ? (
+                                        <div style={{ display: "grid", gap: 10 }}>
+                                            <Input label="Endereço (texto)" value={location.address} onChange={(v) => setLocation((l) => ({ ...l, address: v }))} placeholder="Rua X, 123 - Bairro - Cidade/UF" />
+                                            <Input label="Google Maps (URL)" value={location.mapsUrl} onChange={(v) => setLocation((l) => ({ ...l, mapsUrl: v }))} placeholder="https://maps.google.com/?q=..." />
+
+                                            <div style={hintBox}>
+                                                <div style={{ fontWeight: 900, fontSize: 12 }}>Dica</div>
+                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                    Cole o link do “Compartilhar” do Google Maps.
+                                                </div>
+                                            </div>
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "calendario" ? (
+                                        <div style={{ display: "grid", gap: 12 }}>
+                                            <div style={hintBox}>
+                                                <div style={{ fontWeight: 950 }}>Calendário</div>
+                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                    Agora você consegue escolher o <b>intervalo</b> do calendário (30/45/60...). Isso vai refletir no BookingClient.
+                                                </div>
+                                            </div>
+
+                                            <NumberSelect
+                                                label="Intervalo do calendário (min)"
+                                                value={calendarConfig.intervalMin}
+                                                options={[15, 20, 30, 40, 45, 60, 75, 90, 120]}
+                                                onChange={(n) => setCalendarConfig({ intervalMin: n })}
+                                                hint="Ex: 30 = horários de 30 em 30."
+                                            />
+
+                                            <ColorPicker
+                                                label="Cor dos números (dias)"
+                                                value={themeColors.calendar.number}
+                                                onChange={(v) => setThemeColors((t) => ({ ...t, calendar: { ...t.calendar, number: v } }))}
+                                            />
+                                            <ColorPicker
+                                                label="Cor da seleção"
+                                                value={themeColors.calendar.selected}
+                                                onChange={(v) => setThemeColors((t) => ({ ...t, calendar: { ...t.calendar, selected: v } }))}
+                                            />
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "salao_beleza" ? (
+                                        <div style={{ display: "grid", gap: 12 }}>
+                                            <div style={hintBox}>
+                                                <div style={{ fontWeight: 950 }}>Widget Salão de beleza</div>
+                                                <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                    Aqui é a configuração do modo premium: timeline, 1 ou 2 serviços, duração e gap entre agendamentos.
+                                                </div>
+                                            </div>
+
+                                            <label style={toggleCard}>
+                                                <div>
+                                                    <div style={{ fontWeight: 950 }}>Usar Timeline</div>
+                                                    <div style={{ fontSize: 12, opacity: 0.75 }}>
+                                                        Horários em coluna (timeline) no booking.
+                                                    </div>
+                                                </div>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={salonWidget.useTimeline}
+                                                    onChange={(e) =>
+                                                        setSalonWidget((s) => ({
+                                                            ...s,
+                                                            useTimeline: e.target.checked,
+                                                        }))
+                                                    }
+                                                />
+                                            </label>
+
+                                            <NumberSelect
+                                                label="Intervalo da timeline (min)"
+                                                value={salonWidget.intervalMin}
+                                                options={[5, 10, 15, 20, 30]}
+                                                onChange={(n) =>
+                                                    setSalonWidget((s) => ({
+                                                        ...s,
+                                                        intervalMin: n,
+                                                    }))
+                                                }
+                                                hint="Recomendado: 15."
+                                            />
+
+                                            <NumberSelect
+                                                label="Gap entre agendamentos (min)"
+                                                value={salonWidget.gapBetweenBookingsMin}
+                                                options={[0, 5, 10, 15, 20, 30]}
+                                                onChange={(n) =>
+                                                    setSalonWidget((s) => ({
+                                                        ...s,
+                                                        gapBetweenBookingsMin: n,
+                                                    }))
+                                                }
+                                                hint="Ex: 15min para dar respiro pro profissional."
+                                            />
+
+                                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                                <label style={toggleCard}>
+                                                    <div>
+                                                        <div style={{ fontWeight: 950 }}>Até 1 serviço</div>
+                                                        <div style={{ fontSize: 12, opacity: 0.75 }}>
+                                                            Agendamento simples
+                                                        </div>
+                                                    </div>
+                                                    <input
+                                                        type="radio"
+                                                        name="salon_max"
+                                                        checked={salonWidget.maxServicesPerBooking === 1}
+                                                        onChange={() =>
+                                                            setSalonWidget((s) => ({
+                                                                ...s,
+                                                                maxServicesPerBooking: 1,
+                                                            }))
+                                                        }
+                                                    />
+                                                </label>
+
+                                                <label style={toggleCard}>
+                                                    <div>
+                                                        <div style={{ fontWeight: 950 }}>Até 2 serviços</div>
+                                                        <div style={{ fontSize: 12, opacity: 0.75 }}>
+                                                            Ex: unha + escova
+                                                        </div>
+                                                    </div>
+                                                    <input
+                                                        type="radio"
+                                                        name="salon_max"
+                                                        checked={salonWidget.maxServicesPerBooking === 2}
+                                                        onChange={() =>
+                                                            setSalonWidget((s) => ({
+                                                                ...s,
+                                                                maxServicesPerBooking: 2,
+                                                            }))
+                                                        }
+                                                    />
+                                                </label>
+                                            </div>
+
+                                            <div style={{ fontSize: 12, opacity: 0.75 }}>
+                                                Observação: a UI e a lógica do Salão serão implementadas no BookingClient, mas o Builder já salva tudo no Neon.
+                                            </div>
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "espaco_festivo" ? (
+                                        <div style={{ display: "grid", gap: 12 }}>
+                                            <Input
+                                                label="Título do bloco"
+                                                value={festiveSpace.title}
+                                                onChange={(v) =>
+                                                    setFestiveSpace((f) => ({
+                                                        ...f,
+                                                        title: v,
+                                                    }))
+                                                }
+                                                placeholder="Espaço Festivo"
+                                            />
+
+                                            <ImagesEditor
+                                                label="Galeria de fotos"
+                                                images={festiveSpace.gallery.images}
+                                                onChange={(imgs) =>
+                                                    setFestiveSpace((f) => ({
+                                                        ...f,
+                                                        gallery: { images: imgs },
+                                                    }))
+                                                }
+                                            />
+
+                                            <div style={drawerCard}>
+                                                <div style={{ fontWeight: 950, marginBottom: 10 }}>
+                                                    Check-in / Check-out + Preço
+                                                </div>
+
+                                                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                                    <Input
+                                                        label="Check-in a partir de"
+                                                        value={festiveSpace.pricing.checkInFrom}
+                                                        onChange={(v) =>
+                                                            setFestiveSpace((f) => ({
+                                                                ...f,
+                                                                pricing: { ...f.pricing, checkInFrom: v },
+                                                            }))
+                                                        }
+                                                        placeholder="14:00"
+                                                    />
+
+                                                    <Input
+                                                        label="Check-out até"
+                                                        value={festiveSpace.pricing.checkOutUntil}
+                                                        onChange={(v) =>
+                                                            setFestiveSpace((f) => ({
+                                                                ...f,
+                                                                pricing: { ...f.pricing, checkOutUntil: v },
+                                                            }))
+                                                        }
+                                                        placeholder="12:00"
+                                                    />
+                                                </div>
+
+                                                <div style={{ marginTop: 10 }}>
+                                                    <Input
+                                                        label="Preço base por noite (R$)"
+                                                        value={String(festiveSpace.pricing.basePricePerNight)}
+                                                        onChange={(v) =>
+                                                            setFestiveSpace((f) => ({
+                                                                ...f,
+                                                                pricing: {
+                                                                    ...f.pricing,
+                                                                    basePricePerNight: Number.isFinite(Number(v))
+                                                                        ? Number(v)
+                                                                        : 0,
+                                                                },
+                                                            }))
+                                                        }
+                                                        placeholder="250"
+                                                    />
+                                                </div>
+
+                                                <div style={{ marginTop: 12 }}>
+                                                    <DiscountsEditor
+                                                        discounts={festiveSpace.pricing.discounts}
+                                                        onChange={(d) =>
+                                                            setFestiveSpace((f) => ({
+                                                                ...f,
+                                                                pricing: { ...f.pricing, discounts: d },
+                                                            }))
+                                                        }
+                                                    />
+                                                </div>
+                                            </div>
+
+                                            <AmenitiesPicker
+                                                selected={festiveSpace.amenities}
+                                                onChange={(keys) =>
+                                                    setFestiveSpace((f) => ({
+                                                        ...f,
+                                                        amenities: keys,
+                                                    }))
+                                                }
+                                            />
+
+                                            <TextArea
+                                                label="Descrição do local (multiline)"
+                                                value={festiveSpace.description}
+                                                onChange={(v) =>
+                                                    setFestiveSpace((f) => ({
+                                                        ...f,
+                                                        description: v,
+                                                    }))
+                                                }
+                                                rows={8}
+                                                placeholder="Descreva o local…"
+                                            />
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "acomodacoes" ? (
+                                        <div style={{ display: "grid", gap: 12 }}>
+                                            <Input
+                                                label="Título do bloco"
+                                                value={accommodations.title}
+                                                onChange={(v) => setAccommodations((a) => ({ ...a, title: v }))}
+                                                placeholder="Acomodações"
+                                            />
+
+                                            <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center" }}>
+                                                <div style={{ fontWeight: 950 }}>Lista de acomodações</div>
+                                                <button style={tinyBtn} onClick={addAccommodationUnit}>
+                                                    + Adicionar acomodação
+                                                </button>
+                                            </div>
+
+                                            {accommodations.units.length === 0 ? (
+                                                <div style={{ fontSize: 12, opacity: 0.72 }}>Nenhuma acomodação cadastrada.</div>
+                                            ) : null}
+
+                                            <div style={{ display: "grid", gap: 10 }}>
+                                                {accommodations.units.map((u) => (
+                                                    <div key={u.id} style={drawerCard}>
+                                                        <div style={{ display: "flex", justifyContent: "space-between", gap: 10, alignItems: "center" }}>
+                                                            <div style={{ minWidth: 0 }}>
+                                                                <div style={{ fontWeight: 1000, fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                                                    {u.name || "Acomodação"}
+                                                                </div>
+                                                                <div style={{ fontSize: 12, opacity: 0.72 }}>
+                                                                    {u.active ? "Ativa ✅" : "Inativa ❌"} | R$ {u.pricing.basePricePerNight}/noite | {u.gallery.images.length} foto(s)
+                                                                </div>
+                                                            </div>
+
+                                                            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                                                                <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12, opacity: 0.9 }}>
+                                                                    <input
+                                                                        type="checkbox"
+                                                                        checked={u.active}
+                                                                        onChange={(e) => updateAccommodationUnit(u.id, { active: e.target.checked })}
+                                                                    />
+                                                                    Ativa
+                                                                </label>
+                                                                <button style={tinyDanger} onClick={() => removeAccommodationUnit(u.id)}>
+                                                                    Remover
+                                                                </button>
+                                                            </div>
+                                                        </div>
+
+                                                        <Divider />
+
+                                                        <Input label="Nome" value={u.name} onChange={(v) => updateAccommodationUnit(u.id, { name: v })} placeholder="Chalé 1" />
+
+                                                        <div style={{ marginTop: 12 }}>
+                                                            <ImagesEditor
+                                                                label="Galeria de fotos"
+                                                                images={u.gallery.images}
+                                                                onChange={(imgs) => updateAccommodationUnit(u.id, { gallery: { images: imgs } })}
+                                                            />
+                                                        </div>
+
+                                                        <div style={{ marginTop: 12, ...drawerCard }}>
+                                                            <div style={{ fontWeight: 950, marginBottom: 10 }}>Check-in / Check-out + Preço</div>
+
+                                                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                                                                <Input
+                                                                    label="Check-in a partir de"
+                                                                    value={u.pricing.checkInFrom}
+                                                                    onChange={(v) =>
+                                                                        updateAccommodationUnit(u.id, { pricing: { ...u.pricing, checkInFrom: v } })
+                                                                    }
+                                                                    placeholder="14:00"
+                                                                />
+                                                                <Input
+                                                                    label="Check-out até"
+                                                                    value={u.pricing.checkOutUntil}
+                                                                    onChange={(v) =>
+                                                                        updateAccommodationUnit(u.id, { pricing: { ...u.pricing, checkOutUntil: v } })
+                                                                    }
+                                                                    placeholder="12:00"
+                                                                />
+                                                            </div>
+
+                                                            <div style={{ marginTop: 10 }}>
+                                                                <Input
+                                                                    label="Preço base por noite (R$)"
+                                                                    value={String(u.pricing.basePricePerNight)}
+                                                                    onChange={(v) =>
+                                                                        updateAccommodationUnit(u.id, {
+                                                                            pricing: { ...u.pricing, basePricePerNight: Number.isFinite(Number(v)) ? Number(v) : 0 },
+                                                                        })
+                                                                    }
+                                                                    placeholder="220"
+                                                                />
+                                                            </div>
+
+                                                            <div style={{ marginTop: 12 }}>
+                                                                <DiscountsEditor
+                                                                    discounts={u.pricing.discounts}
+                                                                    onChange={(d) => updateAccommodationUnit(u.id, { pricing: { ...u.pricing, discounts: d } })}
+                                                                />
+                                                            </div>
+                                                        </div>
+
+                                                        <AmenitiesPicker
+                                                            selected={u.amenities}
+                                                            onChange={(keys) => updateAccommodationUnit(u.id, { amenities: keys })}
+                                                        />
+
+                                                        <TextArea
+                                                            label="Descrição (multiline)"
+                                                            value={u.description}
+                                                            onChange={(v) => updateAccommodationUnit(u.id, { description: v })}
+                                                            rows={8}
+                                                        />
+                                                    </div>
+                                                ))}
+                                            </div>
+
+                                            <div style={{ fontSize: 12, opacity: 0.72 }}>
+                                                No booking público: cliente final escolhe uma acomodação com estética premium.
+                                            </div>
+                                        </div>
+                                    ) : null}
+
+                                    {selectedWidget === "pagamento" ? (
+                                        <div style={hintBox}>
+                                            <div style={{ fontWeight: 950 }}>Pagamento</div>
+                                            <div style={{ fontSize: 12, opacity: 0.75, marginTop: 4 }}>
+                                                Mantido intacto ✅. Não mexemos aqui para não arriscar Mercado Pago.
+                                            </div>
+                                        </div>
+                                    ) : null}
+                                </div>
+                            </div>
+                        ) : null}
+                    </div>
+
+                    <div style={{ marginTop: 12, fontSize: 12, opacity: 0.72, textAlign: "center" }}>
+                        Dica: adicione widgets na esquerda, clique na prévia para editar, e salve no Neon ⭐
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+/* =======================
+Styles (premium glass)
+======================= */
+
+const screen: React.CSSProperties = {
+    minHeight: "100vh",
+    background:
+        "radial-gradient(1200px 600px at 20% 0%, rgba(34,197,94,0.14) 0%, rgba(0,0,0,0) 60%), radial-gradient(900px 500px at 90% 10%, rgba(59,130,246,0.10) 0%, rgba(0,0,0,0) 60%), linear-gradient(180deg, #050807 0%, #070B0A 35%, #060908 100%)",
+    color: "white",
+};
+
+const topbar: React.CSSProperties = {
+    position: "sticky",
+    top: 0,
+    zIndex: 30,
+    backdropFilter: "blur(14px)",
+    background: "rgba(8,10,9,0.62)",
+    borderBottom: "1px solid rgba(255,255,255,0.10)",
+    padding: "14px 16px",
+    display: "flex",
+    justifyContent: "space-between",
+    gap: 14,
+    alignItems: "center",
+};
+
+const brandMark: React.CSSProperties = {
+    display: "grid",
+    gap: 2,
+    padding: "10px 12px",
+    borderRadius: 16,
+    border: "1px solid rgba(255,255,255,0.10)",
+    background: "rgba(255,255,255,0.05)",
+};
+
+const toastRow: React.CSSProperties = {
+    padding: "10px 16px",
+    display: "flex",
+    gap: 10,
+    flexWrap: "wrap",
+};
+
+const toastOk: React.CSSProperties = {
+    padding: "10px 12px",
+    borderRadius: 14,
+    background: "rgba(34,197,94,0.12)",
+    border: "1px solid rgba(34,197,94,0.22)",
+    fontWeight: 900,
+    fontSize: 12,
+};
+
+const toastErr: React.CSSProperties = {
+    padding: "10px 12px",
+    borderRadius: 14,
+    background: "rgba(248,113,113,0.12)",
+    border: "1px solid rgba(248,113,113,0.22)",
+    fontWeight: 900,
+    fontSize: 12,
+};
+
+const layout: React.CSSProperties = {
+    maxWidth: 1320,
+    margin: "0 auto",
+    padding: "16px",
+    display: "grid",
+    gridTemplateColumns: "420px 1fr",
+    gap: 14,
+    minWidth: 0,
+};
+
+const sidebar: React.CSSProperties = {
+    display: "grid",
+    gap: 12,
+    position: "sticky",
+    top: 86,
+    alignSelf: "start",
+    minWidth: 0,
+};
+
+const main: React.CSSProperties = {
+    minWidth: 0,
+};
+
+const card: React.CSSProperties = {
+    borderRadius: 18,
+    background: "rgba(255,255,255,0.06)",
+    border: "1px solid rgba(255,255,255,0.10)",
+    padding: 14,
+    boxShadow: "0 16px 60px rgba(0,0,0,0.35)",
+    minWidth: 0,
+};
+
+const cardTitleRow: React.CSSProperties = {
+    display: "flex",
+    justifyContent: "space-between",
+    gap: 10,
+    alignItems: "center",
+};
+
+const chipsWrap: React.CSSProperties = {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 8,
+};
+
+const chipAdd: React.CSSProperties = {
+    padding: "8px 10px",
+    borderRadius: 999,
+    border: "1px solid rgba(255,255,255,0.14)",
+    background: "rgba(0,0,0,0.20)",
+    color: "white",
+    cursor: "pointer",
+    fontWeight: 900,
+    fontSize: 12,
+};
+
+const listItem: React.CSSProperties = {
+    borderRadius: 16,
+    border: "1px solid rgba(255,255,255,0.12)",
+    background: "rgba(0,0,0,0.16)",
+    padding: 12,
+    display: "flex",
+    justifyContent: "space-between",
+    gap: 10,
+    alignItems: "center",
+    minWidth: 0,
+};
+
+const iconBtn: React.CSSProperties = {
+    width: 32,
+    height: 32,
+    borderRadius: 12,
+    border: "1px solid rgba(255,255,255,0.14)",
+    background: "rgba(0,0,0,0.22)",
+    color: "white",
+    cursor: "pointer",
+    fontWeight: 1000,
+};
+
+const iconBtnDanger: React.CSSProperties = {
+    ...iconBtn,
+    border: "1px solid rgba(248,113,113,0.24)",
+    background: "rgba(248,113,113,0.12)",
+};
+
+const previewShell: React.CSSProperties = {
+    borderRadius: 18,
+    background: "rgba(255,255,255,0.06)",
+    border: "1px solid rgba(255,255,255,0.10)",
+    padding: 14,
+    boxShadow: "0 16px 60px rgba(0,0,0,0.35)",
+    minWidth: 0,
+};
+
+const heroPreview: React.CSSProperties = {
+    position: "relative",
+    borderRadius: 18,
+    border: "1px solid rgba(255,255,255,0.12)",
+    background: "rgba(0,0,0,0.30)",
+    minHeight: 140,
+    padding: 14,
+    overflow: "hidden",
+};
+
+const heroOverlay: React.CSSProperties = {
+    position: "absolute",
+    inset: 0,
+    background: "linear-gradient(180deg, rgba(0,0,0,0.35) 0%, rgba(0,0,0,0.72) 100%)",
+    zIndex: 1,
+};
+
+const widgetTile: React.CSSProperties = {
+    borderRadius: 16,
+    border: "1px solid rgba(255,255,255,0.12)",
+    background: "rgba(0,0,0,0.16)",
+    padding: 12,
+    cursor: "pointer",
+    minWidth: 0,
+};
+
+const drawerWrap: React.CSSProperties = {
+    position: "fixed",
+    right: 18,
+    bottom: 18,
+    zIndex: 40,
+    width: 520,
+    maxWidth: "calc(100vw - 24px)",
+};
+
+const drawer: React.CSSProperties = {
+    borderRadius: 18,
+    border: "1px solid rgba(255,255,255,0.12)",
+    background: "rgba(10,12,11,0.78)",
+    backdropFilter: "blur(18px)",
+    boxShadow: "0 22px 90px rgba(0,0,0,0.55)",
+    padding: 14,
+    maxHeight: "70vh",
+    overflow: "auto",
+};
+
+const drawerCard: React.CSSProperties = {
+    borderRadius: 16,
+    border: "1px solid rgba(255,255,255,0.12)",
+    background: "rgba(0,0,0,0.18)",
+    padding: 12,
+    position: "relative",
+};
+
+const tinyBtn: React.CSSProperties = {
+    padding: "8px 10px",
+    borderRadius: 999,
+    border: "1px solid rgba(255,255,255,0.14)",
+    background: "rgba(0,0,0,0.22)",
+    color: "white",
+    cursor: "pointer",
+    fontWeight: 900,
+    fontSize: 12,
+};
+
+const tinyDanger: React.CSSProperties = {
+    ...tinyBtn,
+    border: "1px solid rgba(248,113,113,0.26)",
+    background: "rgba(248,113,113,0.12)",
+};
+
+const hintBox: React.CSSProperties = {
+    borderRadius: 16,
+    border: "1px solid rgba(255,255,255,0.10)",
+    background: "rgba(255,255,255,0.05)",
+    padding: 12,
+};
+
+const toggleCard: React.CSSProperties = {
+    borderRadius: 16,
+    border: "1px solid rgba(255,255,255,0.12)",
+    background: "rgba(0,0,0,0.18)",
+    padding: 12,
+    display: "flex",
+    justifyContent: "space-between",
+    gap: 10,
+    alignItems: "center",
+    cursor: "pointer",
+};
+
+const inputStyle: React.CSSProperties = {
+    width: "100%",
+    boxSizing: "border-box",
+    padding: "10px 12px",
+    borderRadius: 14,
+    border: "1px solid rgba(255,255,255,0.12)",
+    background: "rgba(0,0,0,0.22)",
+    color: "white",
+    outline: "none",
+    minWidth: 0,
+};
+
+const textAreaStyle: React.CSSProperties = {
+    width: "100%",
+    boxSizing: "border-box",
+    padding: "10px 12px",
+    borderRadius: 14,
+    border: "1px solid rgba(255,255,255,0.12)",
+    background: "rgba(0,0,0,0.22)",
+    color: "white",
+    outline: "none",
+    resize: "vertical",
+    minWidth: 0,
+};
+
+const chipStyle: React.CSSProperties = {
+    display: "flex",
+    gap: 10,
+    alignItems: "center",
+    padding: "10px 12px",
+    borderRadius: 14,
+    border: "1px solid rgba(255,255,255,0.12)",
+    background: "rgba(0,0,0,0.20)",
+    minWidth: 0,
+};
